@@ -1,0 +1,28 @@
+[package]
+name = "devsweep"
+version = "0.1.0"
+edition = "2021"
+description = "Blazing-fast interactive TUI & CLI disk cleaner for developer build artifacts (node_modules, target, .venv, bin/obj, and more)"
+license = "MIT"
+readme = "README.md"
+keywords = ["cli", "tui", "disk-cleaner", "developer-tools", "rust"]
+categories = ["command-line-utilities", "development-tools"]
+
+[dependencies]
+anyhow = "1.0"
+clap = { version = "4.5", features = ["derive"] }
+crossterm = "0.28"
+ratatui = "0.29"
+rayon = "1.10"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+trash = "5.2"
+
+[dev-dependencies]
+tempfile = "3.15"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
