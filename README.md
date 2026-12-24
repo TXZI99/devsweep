@@ -51,9 +51,19 @@
 
 ## Installation
 
-### Prebuilt Binaries
+### Prebuilt Binaries (Recommended)
 
-Download the latest **`devsweep-gui`** (Desktop) or **`devsweep-cli`** (Terminal) archive for Windows, macOS, or Linux from [GitHub Releases](https://github.com/TXZI99/devsweep/releases).
+Download the latest **`devsweep-gui`** (Desktop Workbench — ~4.3 MB) or **`devsweep-cli`** (Terminal CLI/TUI — ~1.0 MB) archive for Windows, macOS, or Linux from [GitHub Releases](https://github.com/TXZI99/devsweep/releases).
+
+### Quick Install with Cargo
+
+```bash
+# Install Terminal CLI / TUI directly from GitHub
+cargo install --git https://github.com/TXZI99/devsweep devsweep-cli
+
+# Install Native Desktop Workbench directly from GitHub
+cargo install --git https://github.com/TXZI99/devsweep devsweep-gui
+```
 
 ### Build From Source
 
@@ -67,13 +77,6 @@ cargo build --workspace --release
 # Binaries:
 #   ./target/release/devsweep       (CLI / TUI)
 #   ./target/release/devsweep-gui   (Desktop Workbench)
-```
-
-Install directly into Cargo bin:
-
-```bash
-cargo install --path crates/devsweep-cli
-cargo install --path crates/devsweep-gui
 ```
 
 ---
@@ -108,6 +111,11 @@ devsweep ~/projects --json --caches
 ```
 
 ---
+
+## Contributing & Changelog
+
+- See [CONTRIBUTING.md](CONTRIBUTING.md) for adding new ecosystems, global caches, or lockfile parsers.
+- See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 ## License
 
