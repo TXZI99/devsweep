@@ -1,8 +1,8 @@
-use crate::cleaner::{delete_artifact, DeleteMode};
-use crate::rules::{format_age, format_size, parse_size, Ecosystem};
-use crate::scanner::{scan_directory, Artifact, ScanOptions};
 use anyhow::{bail, Result};
 use clap::Parser;
+use devsweep_core::cleaner::{delete_artifact, DeleteMode};
+use devsweep_core::rules::{format_age, format_size, parse_size, ArtifactKind, Ecosystem};
+use devsweep_core::scanner::{scan_directory, Artifact, ScanOptions};
 use std::collections::HashSet;
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -11,9 +11,9 @@ use std::path::PathBuf;
 #[command(
     name = "devsweep",
     version,
-    about = "Blazing-fast TUI & CLI disk cleaner for developer build artifacts",
+    about = "Blazing-fast TUI & CLI disk cleaner for developer build artifacts and global caches",
     long_about = "Scan directories in parallel to find and safely clean regenerable developer artifacts \
-                  (node_modules, Rust target/, Python .venv/__pycache__, Gradle/Maven, .NET bin/obj, and more)."
+                  (node_modules, Rust target/, Python .venv/__pycache__, Gradle/Maven, .NET bin/obj, and global dev caches)."
 )]
 pub struct Cli {
     /// Directory to scan (defaults to current working directory)
@@ -27,6 +27,10 @@ pub struct Cli {
     /// Output results as JSON (implies non-interactive mode)
     #[arg(long)]
     pub json: bool,
+
+    /// Include global developer caches (~/.cargo, npm/pnpm, pip/uv, Gradle, NuGet, Go mod cache)
+    #[arg(long)]
+    pub caches: bool,
 
     /// Non-interactively delete all matched artifacts (use with --dry-run or --yes)
     #[arg(long)]
@@ -52,7 +56,7 @@ pub struct Cli {
     #[arg(long, value_name = "SIZE", default_value = "0")]
     pub min_size: String,
 
-    /// Filter by ecosystems (comma-separated, e.g. rust,node,python,dotnet)
+    /// Filter by ecosystems (comma-separated, e.g. rust,node,python,dotnet,go)
     #[arg(short, long, value_delimiter = ',')]
     pub ecosystem: Option<Vec<String>>,
 
@@ -73,7 +77,7 @@ impl Cli {
                         set.insert(eco);
                     }
                     None => bail!(
-                        "Unknown ecosystem '{item}'. Valid options: rust, node, python, java, dotnet, cpp, flutter, zig, elixir, swift, terraform"
+                        "Unknown ecosystem '{item}'. Valid options: rust, node, python, java, dotnet, cpp, flutter, zig, elixir, swift, terraform, go"
                     ),
                 }
             }
@@ -87,6 +91,7 @@ impl Cli {
             older_than_days: self.older_than,
             ecosystems,
             max_depth: self.max_depth,
+            include_global_caches: self.caches,
         })
     }
 }
@@ -115,7 +120,7 @@ pub fn run_headless(cli: &Cli, options: &ScanOptions) -> Result<()> {
 
     let total_bytes: u64 = result.artifacts.iter().map(|a| a.size_bytes).sum();
     println!(
-        "\nFound {} artifacts totaling {} across {} directories in {:.2}s.",
+        "\nFound {} items totaling {} across {} directories in {:.2}s.",
         result.artifacts.len(),
         format_size(total_bytes),
         result.dirs_scanned,
@@ -178,7 +183,7 @@ pub fn run_headless(cli: &Cli, options: &ScanOptions) -> Result<()> {
 
         if mode == DeleteMode::DryRun {
             println!(
-                "\nDry run complete. Would free {} across {} artifacts.",
+                "\nDry run complete. Would free {} across {} items.",
                 format_size(freed),
                 result.artifacts.len()
             );
@@ -191,9 +196,16 @@ pub fn run_headless(cli: &Cli, options: &ScanOptions) -> Result<()> {
 }
 
 fn print_table(artifacts: &[Artifact], root: &std::path::Path) {
-    println!("{:<10} {:>10} {:>10}  PATH", "ECOSYSTEM", "SIZE", "AGE");
-    println!("{}", "-".repeat(78));
+    println!(
+        "{:<10} {:<7} {:>10} {:>10}  PATH",
+        "ECOSYSTEM", "TYPE", "SIZE", "AGE"
+    );
+    println!("{}", "-".repeat(86));
     for a in artifacts {
+        let kind_tag = match a.kind {
+            ArtifactKind::ProjectArtifact => "proj",
+            ArtifactKind::GlobalCache => "cache",
+        };
         let display_path = a
             .path
             .strip_prefix(root)
@@ -201,8 +213,9 @@ fn print_table(artifacts: &[Artifact], root: &std::path::Path) {
             .display()
             .to_string();
         println!(
-            "{:<10} {:>10} {:>10}  {}",
+            "{:<10} {:<7} {:>10} {:>10}  {}",
             a.ecosystem.label(),
+            kind_tag,
             format_size(a.size_bytes),
             format_age(a.last_modified),
             display_path

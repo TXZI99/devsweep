@@ -1,10 +1,10 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 /// Supported developer ecosystems.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Ecosystem {
     Rust,
@@ -18,9 +18,25 @@ pub enum Ecosystem {
     Elixir,
     Swift,
     Terraform,
+    Go,
 }
 
 impl Ecosystem {
+    pub const ALL: &'static [Self] = &[
+        Self::Rust,
+        Self::Node,
+        Self::Python,
+        Self::Java,
+        Self::DotNet,
+        Self::Cpp,
+        Self::Flutter,
+        Self::Zig,
+        Self::Elixir,
+        Self::Swift,
+        Self::Terraform,
+        Self::Go,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Rust => "Rust",
@@ -34,6 +50,7 @@ impl Ecosystem {
             Self::Elixir => "Elixir",
             Self::Swift => "Swift",
             Self::Terraform => "Terraform",
+            Self::Go => "Go",
         }
     }
 
@@ -50,6 +67,7 @@ impl Ecosystem {
             "elixir" | "mix" => Some(Self::Elixir),
             "swift" => Some(Self::Swift),
             "terraform" | "tf" => Some(Self::Terraform),
+            "go" | "golang" => Some(Self::Go),
             _ => None,
         }
     }
@@ -58,6 +76,49 @@ impl Ecosystem {
 impl fmt::Display for Ecosystem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.label())
+    }
+}
+
+/// Distinguishes per-project build/dependency folders from system-wide developer caches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactKind {
+    ProjectArtifact,
+    GlobalCache,
+}
+
+/// Human-friendly command/hint explaining how the artifact regenerates if removed.
+pub fn rebuild_hint(ecosystem: Ecosystem, artifact_name: &str, kind: ArtifactKind) -> &'static str {
+    if kind == ArtifactKind::GlobalCache {
+        return match ecosystem {
+            Ecosystem::Rust => "Re-downloaded automatically on next `cargo build`",
+            Ecosystem::Node => "Re-populated automatically on next package install",
+            Ecosystem::Python => "Re-populated automatically on next `pip` / `uv` install",
+            Ecosystem::Java => "Re-downloaded automatically on next Gradle/Maven build",
+            Ecosystem::DotNet => "Re-downloaded automatically on next `dotnet restore`",
+            Ecosystem::Go => "Re-downloaded automatically on next `go build` / `go mod download`",
+            _ => "Regenerated automatically on next build",
+        };
+    }
+
+    match (ecosystem, artifact_name) {
+        (Ecosystem::Rust, _) => "Run `cargo build` to regenerate",
+        (Ecosystem::Node, "node_modules") => "Run `npm install` (or `pnpm`/`yarn install`)",
+        (Ecosystem::Node, _) => "Run your framework build/dev script (e.g. `npm run build`)",
+        (Ecosystem::Python, ".venv" | "venv") => {
+            "Recreate via `uv sync`, `poetry install`, or `python -m venv`"
+        }
+        (Ecosystem::Python, _) => "Regenerated automatically on next Python/pytest/mypy run",
+        (Ecosystem::Java, "target") => "Run `mvn compile` to regenerate",
+        (Ecosystem::Java, _) => "Run `./gradlew build` to regenerate",
+        (Ecosystem::DotNet, _) => "Run `dotnet build` to regenerate",
+        (Ecosystem::Cpp, _) => "Reconfigure & rebuild with CMake",
+        (Ecosystem::Flutter, _) => "Run `flutter pub get` / `flutter build`",
+        (Ecosystem::Zig, _) => "Run `zig build` to regenerate",
+        (Ecosystem::Elixir, _) => "Run `mix deps.get && mix compile`",
+        (Ecosystem::Swift, _) => "Run `swift build` to regenerate",
+        (Ecosystem::Terraform, _) => "Run `terraform init` to regenerate",
+        (Ecosystem::Go, _) => "Run `go mod download` / `go build`",
     }
 }
 
@@ -136,6 +197,7 @@ pub const RULES: &[ArtifactRule] = &[
             "setup.cfg",
             "Pipfile",
             "poetry.lock",
+            "uv.lock",
         ]),
     },
     ArtifactRule {
@@ -147,6 +209,7 @@ pub const RULES: &[ArtifactRule] = &[
             "setup.py",
             "setup.cfg",
             "Pipfile",
+            "uv.lock",
         ]),
     },
     ArtifactRule {
@@ -381,7 +444,7 @@ pub fn parse_size(input: &str) -> Result<u64, String> {
     Ok((val * mult) as u64)
 }
 
-/// Human-readable relative age from a `SystemTime` (e.g., `today`, `5d ago`, `3mo ago`).
+/// Human-readable relative age from a `SystemTime` (e.g., `just now`, `5d ago`, `3mo ago`).
 pub fn format_age(modified: SystemTime) -> String {
     let elapsed = SystemTime::now()
         .duration_since(modified)
@@ -428,12 +491,12 @@ mod tests {
 
     #[test]
     fn test_parse_size() {
-        assert_eq!(parse_size("500").unwrap(), 500);
-        assert_eq!(parse_size("10KB").unwrap(), 10 * 1024);
-        assert_eq!(parse_size("50mb").unwrap(), 50 * 1024 * 1024);
+        assert_eq!(parse_size("500"), Ok(500));
+        assert_eq!(parse_size("10KB"), Ok(10 * 1024));
+        assert_eq!(parse_size("50mb"), Ok(50 * 1024 * 1024));
         assert_eq!(
-            parse_size("1.5GB").unwrap(),
-            (1.5 * 1024.0 * 1024.0 * 1024.0) as u64
+            parse_size("1.5GB"),
+            Ok((1.5 * 1024.0 * 1024.0 * 1024.0) as u64)
         );
         assert!(parse_size("abc").is_err());
     }

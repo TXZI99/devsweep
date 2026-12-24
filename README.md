@@ -1,128 +1,110 @@
-# 🧹 devsweep
+# devsweep
 
 [![CI](https://github.com/TXZI99/devsweep/actions/workflows/ci.yml/badge.svg)](https://github.com/TXZI99/devsweep/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/built%20with-Rust-orange.svg)](https://www.rust-lang.org/)
 
-**Reclaim gigabytes of disk space in seconds.**  
-`devsweep` is a blazing-fast, parallel TUI & CLI tool written in Rust that scans your machine for regenerable developer build artifacts (`node_modules`, Rust `target/`, Python `.venv`/`__pycache__`, `.NET bin/obj`, Gradle/Maven, Flutter, Zig, Swift, Terraform, and more) and lets you safely sweep them away.
+**Reclaim gigabytes of developer disk space in seconds — and inspect why your projects are bloated.**
 
-```text
-┌──────────────────────────────────────────────────────────────────────────────┐
-│  devsweep   PERMANENT   ~/projects                                           │
-│  Reclaimable: 42.84 GB  |  Selected: 28.10 GB (6)  |  Freed: 0 B  |  0.34s   │
-└──────────────────────────────────────────────────────────────────────────────┘
-┌─ Artifacts (14) ─────────────────────────────────────────────────────────────┐
-│      Ecosystem       Size       Age  Artifact Path                           │
-│                                                                              │
-│ ▶ [✓] Rust        8.42 GB   4mo ago  rust-game-engine/target                 │
-│   [✓] Rust        5.91 GB   2mo ago  distributed-kv/target                   │
-│   [✓] Node        1.84 GB   5mo ago  old-dashboard/node_modules              │
-│   [ ] Python      1.22 GB    2d ago  ml-experiments/.venv                    │
-│   [✓] Java        940.5 MB  3mo ago  android-demo/build                      │
-│   [✓] .NET        612.0 MB  6mo ago  legacy-api/bin                          │
-└──────────────────────────────────────────────────────────────────────────────┘
-┌──────────────────────────────────────────────────────────────────────────────┐
-│  [↑↓/jk] Move  [Space] Select  [a] All  [o] Stale ≥30d  [s] Sort  [d] Clean  │
-└──────────────────────────────────────────────────────────────────────────────┘
-```
-
-## Why `devsweep`?
-
-- **⚡ Blazing fast parallel scanning** — Powered by `rayon`, pruning matched artifact folders immediately so nested `node_modules` are never scanned twice.
-- **🛡️ Safe by design** — Ambiguous directories (`target`, `build`, `bin`, `obj`) are **only** matched when a verified project marker (`Cargo.toml`, `package.json`, `CMakeLists.txt`, `*.csproj`, etc.) exists in the parent directory. Symlinks are never followed.
-- **🕒 Stale project detection** — Shows when each project was last touched and lets you press **`o`** in the TUI (or pass `--older-than 30`) to target forgotten projects automatically.
-- **🗑️ Permanent or Trash mode** — Fast permanent removal by default (with confirmation), or `--trash` to send directories to your OS Recycle Bin / Trash.
-- **🤖 Script-friendly CLI** — Works interactively as a TUI or headlessly with `--list`, `--json`, `--dry-run`, and `--clean --yes`.
-- **📦 Single zero-dependency binary** — Runs natively on Windows, macOS, and Linux.
+`devsweep` ships as both a **pure-Rust native GPU-accelerated Desktop Workbench (`devsweep-gui`)** and an **ultra-lean CLI / TUI (`devsweep`)**, backed by a shared parallel Rust engine (`devsweep-core`).
 
 ---
 
-## Supported Ecosystems
+## Highlights
 
-| Ecosystem | Artifacts Detected | Required Parent Marker |
+- **Native Desktop Workbench (`devsweep-gui`)**: Pure Rust (`egui` / `eframe`), zero Electron or WebView2 bloat, instant cold start, native OS folder picker with saved multi-root scan profiles, live streaming scan results, instant Cancel, and a 60 FPS virtualized table.
+- **Full Transitive Lockfile Dependency Tree**: Click any project in the Desktop Workbench to inspect its real parsed dependency tree (`Cargo.lock` v3/v4, `package-lock.json` v2/v3, `uv.lock`, `poetry.lock`, plus manifest fallbacks for `.NET`, `Go`, and `Flutter`) with live reverse-lookup search (*"why is this package installed?"*).
+- **Global Developer Cache Scanner**: Discover and reclaim 15–50+ GB hidden in `~/.cargo`, `npm`, `pnpm`, `yarn`, `pip`, `uv`, `Gradle`, `Maven`, `NuGet`, and `Go` module caches.
+- **Safe by Design**:
+  - Ambiguous folder names (`target`, `build`, `bin`, `obj`) only match when a verified project marker (`Cargo.toml`, `package.json`, `CMakeLists.txt`, `*.csproj`, etc.) exists in the parent directory.
+  - Symlinks are never followed.
+  - Defaults to **OS Trash / Recycle Bin** in the desktop app, with one-click switching to **Permanent** or **Dry-Run** and mandatory confirmation modals.
+- **Blazing-Fast Parallel Engine**: Multi-root deduplicated `rayon` traversal that prunes matched artifact folders immediately so nested `node_modules` are never scanned twice.
+
+---
+
+## Workspace Architecture
+
+| Crate | Binary | Purpose |
 | :--- | :--- | :--- |
-| **Rust** | `target` | `Cargo.toml` |
-| **Node.js / JS / TS** | `node_modules`, `.next`, `.nuxt`, `.svelte-kit`, `.turbo`, `.parcel-cache`, `.angular` | `package.json` / `turbo.json` / `angular.json` |
-| **Python** | `.venv`, `venv`, `.tox`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache` | `pyproject.toml`, `requirements.txt`, `setup.py`, etc. (caches unconditional) |
-| **Java / Kotlin** | `.gradle`, `build`, `target` | `build.gradle(.kts)` / `pom.xml` |
-| **.NET (C#/F#)** | `bin`, `obj` | `*.csproj`, `*.fsproj`, `*.vbproj` |
-| **C / C++** | `build`, `cmake-build-debug`, `cmake-build-release` | `CMakeLists.txt` |
-| **Flutter / Dart** | `.dart_tool`, `build` | `pubspec.yaml` |
-| **Zig** | `zig-out`, `.zig-cache`, `zig-cache` | `build.zig` |
-| **Elixir** | `_build`, `deps` | `mix.exs` |
-| **Swift** | `.build` | `Package.swift` |
-| **Terraform** | `.terraform` | `*.tf` |
+| `crates/devsweep-core` | *(library)* | Parallel streaming scanner, global cache resolver, lockfile dependency graph parsers, cleaner, TOML config |
+| `crates/devsweep-cli` | `devsweep` | Ultra-lean (~1.5 MB) interactive `ratatui` TUI & scriptable CLI (`--list`, `--json`, `--caches`, `--clean`) |
+| `crates/devsweep-gui` | `devsweep-gui` | Native GPU-accelerated 3-pane desktop workbench (`egui` / `eframe` + native OS folder dialog) |
+
+---
+
+## Supported Ecosystems & Global Caches
+
+| Ecosystem | Project Artifacts | Lockfile / Dependency Tree | Global Caches (`--caches` / GUI) |
+| :--- | :--- | :--- | :--- |
+| **Rust** | `target` | `Cargo.lock` (v3/v4, workspace-aware) | `~/.cargo/registry/{cache,src}`, `~/.cargo/git/checkouts` |
+| **Node.js / TS** | `node_modules`, `.next`, `.nuxt`, `.svelte-kit`, `.turbo`, `.parcel-cache`, `.angular` | `package-lock.json` (v2/v3 hoisted & nested) | `npm-cache`, `pnpm/store`, `Yarn` cache |
+| **Python** | `.venv`, `venv`, `.tox`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache` | `uv.lock`, `poetry.lock`, `pyproject.toml`, `requirements.txt` | `pip` cache, `uv` cache |
+| **Java / Kotlin** | `.gradle`, `build`, `target` (`pom.xml`) | — | `~/.gradle/caches`, `~/.m2/repository` |
+| **.NET** | `bin`, `obj` | `*.csproj` / `*.fsproj` manifest | `~/.nuget/packages` |
+| **Go** | — | `go.mod` manifest | `GOMODCACHE` (`~/go/pkg/mod/cache`) |
+| **C / C++** | `build`, `cmake-build-debug`, `cmake-build-release` | — | — |
+| **Flutter / Dart** | `.dart_tool`, `build` | `pubspec.yaml` manifest | — |
+| **Zig / Elixir / Swift / Terraform** | `zig-out`, `.zig-cache`, `_build`, `deps`, `.build`, `.terraform` | — | — |
 
 ---
 
 ## Installation
 
-### From Source (Cargo)
+### Prebuilt Binaries
 
-```bash
-cargo install --path .
-```
+Download the latest **`devsweep-gui`** (Desktop) or **`devsweep-cli`** (Terminal) archive for Windows, macOS, or Linux from [GitHub Releases](https://github.com/TXZI99/devsweep/releases).
 
-### Build Locally
+### Build From Source
 
 ```bash
 git clone https://github.com/TXZI99/devsweep.git
 cd devsweep
-cargo build --release
-# Binary is at ./target/release/devsweep (or devsweep.exe on Windows)
+
+# Build both CLI and Native Desktop GUI
+cargo build --workspace --release
+
+# Binaries:
+#   ./target/release/devsweep       (CLI / TUI)
+#   ./target/release/devsweep-gui   (Desktop Workbench)
+```
+
+Install directly into Cargo bin:
+
+```bash
+cargo install --path crates/devsweep-cli
+cargo install --path crates/devsweep-gui
 ```
 
 ---
 
 ## Usage
 
-### Interactive TUI (default)
+### Desktop Workbench
+
+Launch `devsweep-gui` (double-click `devsweep-gui.exe` on Windows — opens directly without a console window):
+1. Click **+ Add** in **Scan Folders** to add one or more project directories (persisted automatically).
+2. Keep **Include Global Caches** checked to also scan `~/.cargo`, `npm`, `pip`/`uv`, `Gradle`, `NuGet`, and `Go` caches.
+3. Click **Scan** to stream results live, click any row to inspect its **Transitive Lockfile Dependency Tree**, and choose **Trash**, **Permanent**, or **Dry-Run** before cleaning.
+
+### CLI & Interactive TUI
 
 ```bash
-# Scan current directory
-devsweep
-
-# Scan your entire projects folder
+# Launch interactive terminal TUI
 devsweep ~/projects
 
-# Launch TUI using OS Trash / Recycle Bin instead of permanent delete
-devsweep ~/projects --trash
+# Include global developer caches in TUI or table output
+devsweep ~/projects --caches
+devsweep ~/projects --list --caches
 
-# Safe preview mode (nothing gets deleted)
-devsweep ~/projects --dry-run
-```
-
-### TUI Keyboard Shortcuts
-
-| Key | Action |
-| :--- | :--- |
-| `↑` / `↓` or `j` / `k` | Navigate list |
-| `Space` | Toggle selection |
-| `a` | Select / deselect all visible |
-| `o` | Auto-select stale projects (untouched ≥ 30 days) |
-| `s` | Cycle sort order (`Size ↓`, `Age ↓`, `Path ↑`, `Ecosystem`) |
-| `/` | Live filter by path or ecosystem |
-| `d` / `Enter` | Clean selected artifacts (opens confirmation modal) |
-| `q` / `Esc` | Quit |
-
-### Headless CLI & Automation
-
-```bash
-# Print a sorted table without TUI
-devsweep ~/projects --list
-
-# Find Rust & Node artifacts larger than 100MB untouched for 30+ days
+# Find Rust & Node artifacts > 100MB untouched for 30+ days
 devsweep ~/projects --list --ecosystem rust,node --min-size 100MB --older-than 30
 
-# Dry-run cleanup
+# Safe dry-run cleanup
 devsweep ~/projects --older-than 60 --clean --dry-run
 
-# Clean everything untouched for 90+ days, moving to Recycle Bin / Trash
-devsweep ~/projects --older-than 90 --clean --trash --yes
-
-# Export scan results as JSON for scripting
-devsweep ~/projects --json
+# Export JSON for scripting
+devsweep ~/projects --json --caches
 ```
 
 ---

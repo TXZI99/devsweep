@@ -1,8 +1,13 @@
+#![deny(clippy::unwrap_used)]
+
+mod cli;
+mod tui;
+
 use anyhow::Result;
 use clap::Parser;
-use devsweep::cleaner::DeleteMode;
-use devsweep::cli::{run_headless, Cli};
-use devsweep::tui::run_tui;
+use cli::{run_headless, Cli};
+use devsweep_core::cleaner::DeleteMode;
+use tui::run_tui;
 
 fn main() -> Result<()> {
     let cli = Cli::parse();

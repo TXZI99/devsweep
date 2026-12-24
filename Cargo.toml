@@ -1,27 +1,35 @@
-[package]
-name = "devsweep"
-version = "0.1.0"
+[workspace]
+members = [
+    "crates/devsweep-core",
+    "crates/devsweep-cli",
+    "crates/devsweep-gui",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.2.0"
 edition = "2021"
-description = "Blazing-fast interactive TUI & CLI disk cleaner for developer build artifacts (node_modules, target, .venv, bin/obj, and more)"
 license = "MIT"
 repository = "https://github.com/TXZI99/devsweep"
-homepage = "https://github.com/TXZI99/devsweep"
-readme = "README.md"
-keywords = ["cli", "tui", "disk-cleaner", "developer-tools", "rust"]
-categories = ["command-line-utilities", "development-tools"]
 
-[dependencies]
+[workspace.dependencies]
 anyhow = "1.0"
 clap = { version = "4.5", features = ["derive"] }
 crossterm = "0.28"
+devsweep-core = { path = "crates/devsweep-core" }
+directories = "6.0"
+eframe = "0.31"
+egui = "0.31"
+egui_extras = "0.31"
+open = "5.3"
 ratatui = "0.29"
 rayon = "1.10"
+rfd = "0.15"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-trash = "5.2"
-
-[dev-dependencies]
 tempfile = "3.15"
+toml = "0.8"
+trash = "5.2"
 
 [profile.release]
 opt-level = 3

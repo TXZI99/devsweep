@@ -1,0 +1,19 @@
+[package]
+name = "devsweep-core"
+description = "Core scanning, global cache discovery, lockfile dependency graph, and cleanup engine for devsweep"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+directories.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+trash.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

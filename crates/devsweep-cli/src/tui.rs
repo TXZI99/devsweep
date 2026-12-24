@@ -1,6 +1,3 @@
-use crate::cleaner::{delete_artifact, DeleteMode};
-use crate::rules::{format_age, format_size, Ecosystem};
-use crate::scanner::{scan_directory, Artifact, ScanOptions, ScanProgress, ScanResult};
 use anyhow::Result;
 use crossterm::{
     event::{
@@ -9,6 +6,9 @@ use crossterm::{
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
+use devsweep_core::cleaner::{delete_artifact, DeleteMode};
+use devsweep_core::rules::{format_age, format_size, ArtifactKind, Ecosystem};
+use devsweep_core::scanner::{scan_directory, Artifact, ScanOptions, ScanProgress, ScanResult};
 use ratatui::{
     backend::CrosstermBackend,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
@@ -89,7 +89,6 @@ struct App {
     delete_rx: Option<Receiver<DeleteUpdate>>,
     delete_progress: (usize, usize),
     scan_elapsed: Option<Duration>,
-    dirs_scanned: usize,
     total_freed_bytes: u64,
     status_message: Option<String>,
     tick: usize,
@@ -122,7 +121,6 @@ impl App {
             delete_rx: None,
             delete_progress: (0, 0),
             scan_elapsed: None,
-            dirs_scanned: 0,
             total_freed_bytes: 0,
             status_message: None,
             tick: 0,
@@ -236,7 +234,7 @@ impl App {
             }
         }
         self.status_message = Some(format!(
-            "Selected {count} stale artifacts (≥{days}d untouched)"
+            "Selected {count} stale artifacts (>={days}d untouched)"
         ));
     }
 
@@ -318,7 +316,6 @@ impl App {
         if let Some(ref rx) = self.scan_rx {
             if let Ok(result) = rx.try_recv() {
                 self.artifacts = result.artifacts;
-                self.dirs_scanned = result.dirs_scanned;
                 self.scan_elapsed = Some(result.elapsed);
                 self.scan_rx = None;
                 self.mode = Mode::Normal;
@@ -465,7 +462,6 @@ fn event_loop(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut A
                         KeyCode::Char('d') | KeyCode::Delete | KeyCode::Enter => {
                             let (sel_count, _) = app.selected_stats();
                             if sel_count == 0 {
-                                // Convenience: if nothing is checked, select highlighted item before confirming.
                                 app.toggle_current();
                             }
                             let (sel_count, _) = app.selected_stats();
@@ -550,7 +546,7 @@ fn draw_header(f: &mut Frame, app: &App, area: Rect) {
                     .add_modifier(Modifier::BOLD),
             ),
             Span::raw(format!(
-                "{dirs} dirs  |  {found} artifacts  |  {} found",
+                "{dirs} dirs  |  {found} items  |  {} found",
                 format_size(bytes)
             )),
         ])
@@ -609,7 +605,7 @@ fn draw_body(f: &mut Frame, app: &mut App, area: Rect) {
 
     if app.filtered_indices.is_empty() {
         let msg = if app.artifacts.is_empty() {
-            "\n\n✨ Squeaky clean! No matching developer artifacts found."
+            "\n\nNo matching developer artifacts found."
         } else {
             "\n\nNo artifacts match your current filter. Press [/] then [Esc] to clear."
         };
@@ -636,7 +632,7 @@ fn draw_body(f: &mut Frame, app: &mut App, area: Rect) {
     let rows = app.filtered_indices.iter().map(|&idx| {
         let a = &app.artifacts[idx];
         let checked = app.selected_paths.contains(&a.path);
-        let checkbox = if checked { "[✓]" } else { "[ ]" };
+        let checkbox = if checked { "[x]" } else { "[ ]" };
         let check_style = if checked {
             Style::default()
                 .fg(Color::Green)
@@ -659,12 +655,15 @@ fn draw_body(f: &mut Frame, app: &mut App, area: Rect) {
             Color::Gray
         };
 
-        let rel_path = a
-            .path
-            .strip_prefix(root_ref)
-            .unwrap_or(&a.path)
-            .display()
-            .to_string();
+        let rel_path = if a.kind == ArtifactKind::GlobalCache {
+            format!("[CACHE] {} — {}", a.project_name, a.path.display())
+        } else {
+            a.path
+                .strip_prefix(root_ref)
+                .unwrap_or(&a.path)
+                .display()
+                .to_string()
+        };
 
         Row::new(vec![
             Cell::from(checkbox).style(check_style),
@@ -709,7 +708,7 @@ fn draw_body(f: &mut Frame, app: &mut App, area: Rect) {
             .bg(Color::DarkGray)
             .add_modifier(Modifier::BOLD),
     )
-    .highlight_symbol("▶ ");
+    .highlight_symbol("> ");
 
     f.render_stateful_widget(table, area, &mut app.table_state);
 }
@@ -726,8 +725,16 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
         ])
     } else if let Some(ref msg) = app.status_message {
         Line::from(vec![
-            Span::styled(format!(" {msg} "), Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)),
-            Span::styled("  |  [Space] Select  [o] Old(30d+)  [a] All  [d] Delete  [/] Filter  [s] Sort  [q] Quit", Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                format!(" {msg} "),
+                Style::default()
+                    .fg(Color::Green)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                "  |  [Space] Select  [o] Old(30d+)  [a] All  [d] Delete  [/] Filter  [s] Sort  [q] Quit",
+                Style::default().fg(Color::DarkGray),
+            ),
         ])
     } else {
         Line::from(vec![
@@ -738,7 +745,7 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
             Span::styled("[a]", Style::default().fg(Color::Cyan)),
             Span::raw(" All  "),
             Span::styled("[o]", Style::default().fg(Color::Cyan)),
-            Span::raw(" Stale ≥30d  "),
+            Span::raw(" Stale >=30d  "),
             Span::styled("[s]", Style::default().fg(Color::Cyan)),
             Span::raw(" Sort  "),
             Span::styled("[/]", Style::default().fg(Color::Cyan)),
@@ -772,7 +779,7 @@ fn draw_confirm_modal(f: &mut Frame, app: &App) {
     let text = vec![
         Line::from(""),
         Line::from(Span::styled(
-            format!("{action} {count} artifact directories?"),
+            format!("{action} {count} directories?"),
             Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
         )),
         Line::from(""),
@@ -821,7 +828,7 @@ fn draw_deleting_modal(f: &mut Frame, app: &App) {
     let (done, total) = app.delete_progress;
 
     let modal = Paragraph::new(format!(
-        "\n{spinner} Cleaning artifacts...\n\nProgress: {done} / {total}"
+        "\n{spinner} Cleaning directories...\n\nProgress: {done} / {total}"
     ))
     .alignment(Alignment::Center)
     .style(Style::default().fg(Color::Yellow))
@@ -867,5 +874,6 @@ fn ecosystem_color(eco: Ecosystem) -> Color {
         Ecosystem::Elixir => Color::LightMagenta,
         Ecosystem::Swift => Color::LightRed,
         Ecosystem::Terraform => Color::LightBlue,
+        Ecosystem::Go => Color::Cyan,
     }
 }

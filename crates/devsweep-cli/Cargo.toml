@@ -1,0 +1,19 @@
+[package]
+name = "devsweep-cli"
+description = "Blazing-fast interactive TUI & CLI disk cleaner for developer build artifacts and global caches"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "devsweep"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+crossterm.workspace = true
+devsweep-core.workspace = true
+ratatui.workspace = true
+serde_json.workspace = true

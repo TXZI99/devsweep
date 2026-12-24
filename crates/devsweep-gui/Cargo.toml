@@ -1,0 +1,19 @@
+[package]
+name = "devsweep-gui"
+description = "Native pure-Rust GPU-accelerated desktop workbench for devsweep"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "devsweep-gui"
+path = "src/main.rs"
+
+[dependencies]
+devsweep-core.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui_extras.workspace = true
+open.workspace = true
+rfd.workspace = true

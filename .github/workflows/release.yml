@@ -15,13 +15,16 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            asset: devsweep-linux-x86_64.tar.gz
+            cli_asset: devsweep-cli-linux-x86_64.tar.gz
+            gui_asset: devsweep-gui-linux-x86_64.tar.gz
           - os: macos-latest
             target: aarch64-apple-darwin
-            asset: devsweep-macos-arm64.tar.gz
+            cli_asset: devsweep-cli-macos-arm64.tar.gz
+            gui_asset: devsweep-gui-macos-arm64.tar.gz
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            asset: devsweep-windows-x86_64.zip
+            cli_asset: devsweep-cli-windows-x86_64.zip
+            gui_asset: devsweep-gui-windows-x86_64.zip
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -29,21 +32,31 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      - name: Build release binary
-        run: cargo build --release --target ${{ matrix.target }}
+      - name: Install Linux GUI build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev pkg-config
+
+      - name: Build CLI and Desktop GUI release binaries
+        run: cargo build --workspace --release --target ${{ matrix.target }}
 
       - name: Package (Unix)
         if: runner.os != 'Windows'
         run: |
-          tar -czf ${{ matrix.asset }} -C target/${{ matrix.target }}/release devsweep
+          tar -czf ${{ matrix.cli_asset }} -C target/${{ matrix.target }}/release devsweep
+          tar -czf ${{ matrix.gui_asset }} -C target/${{ matrix.target }}/release devsweep-gui
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Compress-Archive -Path target/${{ matrix.target }}/release/devsweep.exe -DestinationPath ${{ matrix.asset }}
+          Compress-Archive -Path target/${{ matrix.target }}/release/devsweep.exe -DestinationPath ${{ matrix.cli_asset }}
+          Compress-Archive -Path target/${{ matrix.target }}/release/devsweep-gui.exe -DestinationPath ${{ matrix.gui_asset }}
 
       - name: Upload to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ matrix.asset }}
+          files: |
+            ${{ matrix.cli_asset }}
+            ${{ matrix.gui_asset }}
