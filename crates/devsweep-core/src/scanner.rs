@@ -7,8 +7,29 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
+
+/// Dedicated bounded Rayon pool leaving at least 1 core free so desktop UI stays silky smooth.
+fn scan_pool() -> &'static rayon::ThreadPool {
+    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let cores = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        let threads = cores.saturating_sub(1).clamp(1, 8);
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|i| format!("devsweep-scan-{i}"))
+            .build()
+            .unwrap_or_else(|_| {
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(2)
+                    .build()
+                    .unwrap_or_else(|_| unreachable!("minimal 2-thread rayon pool"))
+            })
+    })
+}
 
 /// A discovered developer build/dependency artifact or global developer cache.
 #[derive(Debug, Clone, Serialize)]
@@ -118,150 +139,78 @@ pub fn scan_multi(
     let deduped_roots = deduplicate_roots(roots);
     let candidates: Mutex<Vec<(PathBuf, Ecosystem)>> = Mutex::new(Vec::new());
 
-    // Phase 1: Walk all root folders in parallel to discover candidate artifact directories.
-    deduped_roots.par_iter().for_each(|root| {
-        walk_parallel(
-            root,
-            0,
-            options.max_depth,
-            &candidates,
-            &progress,
-            &cancel,
-            event_tx.as_ref(),
-        );
-    });
+    let mut artifacts = scan_pool().install(|| {
+        // Phase 1: Walk all root folders in parallel to discover candidate artifact directories.
+        deduped_roots.par_iter().for_each(|root| {
+            walk_parallel(
+                root,
+                0,
+                options.max_depth,
+                &candidates,
+                &progress,
+                &cancel,
+                event_tx.as_ref(),
+            );
+        });
 
-    let raw_candidates = candidates.into_inner().unwrap_or_default();
-    let seen_paths: Mutex<HashSet<PathBuf>> = Mutex::new(HashSet::new());
+        let raw_candidates = candidates.into_inner().unwrap_or_default();
+        let seen_paths: Mutex<HashSet<PathBuf>> = Mutex::new(HashSet::new());
 
-    // Phase 2: Measure project artifacts in parallel and stream them immediately as they finish.
-    let mut artifacts: Vec<Artifact> = raw_candidates
-        .into_par_iter()
-        .filter(|(_, eco)| {
-            options
-                .ecosystems
-                .as_ref()
-                .is_none_or(|allowed| allowed.contains(eco))
-        })
-        .filter_map(|(path, ecosystem)| {
-            if cancel.load(Ordering::Relaxed) {
-                return None;
-            }
-
-            let canon = path.canonicalize().unwrap_or_else(|_| path.clone());
-            if let Ok(mut seen) = seen_paths.lock() {
-                if !seen.insert(canon) {
-                    return None;
-                }
-            }
-
-            let (size_bytes, file_count) = compute_dir_size(&path, &cancel);
-            if cancel.load(Ordering::Relaxed) || size_bytes < options.min_size_bytes {
-                return None;
-            }
-
-            let parent = path.parent().unwrap_or(&path);
-            let last_modified = project_last_modified(parent, &path);
-            let age_days = age_in_days(last_modified);
-
-            if let Some(min_days) = options.older_than_days {
-                if age_days < min_days {
-                    return None;
-                }
-            }
-
-            let project_name = parent
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("unknown")
-                .to_string();
-
-            let artifact_name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("")
-                .to_string();
-
-            let artifact = Artifact {
-                path: path.clone(),
-                project_root: parent.to_path_buf(),
-                project_name,
-                artifact_name,
-                ecosystem,
-                kind: ArtifactKind::ProjectArtifact,
-                size_bytes,
-                file_count,
-                age_days,
-                last_modified,
-            };
-
-            let found = progress.artifacts_found.fetch_add(1, Ordering::Relaxed) + 1;
-            let total = progress
-                .total_bytes
-                .fetch_add(size_bytes, Ordering::Relaxed)
-                + size_bytes;
-            if let Some(ref tx) = event_tx {
-                let _ = tx.send(ScanEvent::ArtifactFound(artifact.clone()));
-                let _ = tx.send(ScanEvent::Progress {
-                    dirs_scanned: progress.dirs_scanned.load(Ordering::Relaxed),
-                    artifacts_found: found,
-                    total_bytes: total,
-                });
-            }
-
-            Some(artifact)
-        })
-        .collect();
-
-    // Phase 3: Optional Global Developer Caches discovery.
-    if options.include_global_caches && !cancel.load(Ordering::Relaxed) {
-        let cache_candidates = discover_global_caches();
-        let cache_artifacts: Vec<Artifact> = cache_candidates
+        // Phase 2: Measure project artifacts in parallel and stream them immediately as they finish.
+        let mut artifacts: Vec<Artifact> = raw_candidates
             .into_par_iter()
-            .filter(|c| {
+            .filter(|(_, eco)| {
                 options
                     .ecosystems
                     .as_ref()
-                    .is_none_or(|allowed| allowed.contains(&c.ecosystem))
+                    .is_none_or(|allowed| allowed.contains(eco))
             })
-            .filter_map(|c| {
+            .filter_map(|(path, ecosystem)| {
                 if cancel.load(Ordering::Relaxed) {
                     return None;
                 }
-                let canon = c.path.canonicalize().unwrap_or_else(|_| c.path.clone());
+
+                let canon = path.canonicalize().unwrap_or_else(|_| path.clone());
                 if let Ok(mut seen) = seen_paths.lock() {
                     if !seen.insert(canon) {
                         return None;
                     }
                 }
 
-                let (size_bytes, file_count) = compute_dir_size(&c.path, &cancel);
-                if cancel.load(Ordering::Relaxed)
-                    || size_bytes == 0
-                    || size_bytes < options.min_size_bytes
-                {
+                let (size_bytes, file_count) = compute_dir_size(&path, &cancel);
+                if cancel.load(Ordering::Relaxed) || size_bytes < options.min_size_bytes {
                     return None;
                 }
 
-                let last_modified = fs::metadata(&c.path)
-                    .and_then(|m| m.modified())
-                    .unwrap_or(SystemTime::UNIX_EPOCH);
+                let parent = path.parent().unwrap_or(&path);
+                let last_modified = project_last_modified(parent, &path);
                 let age_days = age_in_days(last_modified);
 
-                let artifact_name = c
-                    .path
+                if let Some(min_days) = options.older_than_days {
+                    if age_days < min_days {
+                        return None;
+                    }
+                }
+
+                let project_name = parent
                     .file_name()
                     .and_then(|n| n.to_str())
-                    .unwrap_or("cache")
+                    .unwrap_or("unknown")
+                    .to_string();
+
+                let artifact_name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
                     .to_string();
 
                 let artifact = Artifact {
-                    path: c.path.clone(),
-                    project_root: c.path,
-                    project_name: c.label,
+                    path: path.clone(),
+                    project_root: parent.to_path_buf(),
+                    project_name,
                     artifact_name,
-                    ecosystem: c.ecosystem,
-                    kind: ArtifactKind::GlobalCache,
+                    ecosystem,
+                    kind: ArtifactKind::ProjectArtifact,
                     size_bytes,
                     file_count,
                     age_days,
@@ -286,8 +235,84 @@ pub fn scan_multi(
             })
             .collect();
 
-        artifacts.extend(cache_artifacts);
-    }
+        // Phase 3: Optional Global Developer Caches discovery.
+        if options.include_global_caches && !cancel.load(Ordering::Relaxed) {
+            let cache_candidates = discover_global_caches();
+            let cache_artifacts: Vec<Artifact> = cache_candidates
+                .into_par_iter()
+                .filter(|c| {
+                    options
+                        .ecosystems
+                        .as_ref()
+                        .is_none_or(|allowed| allowed.contains(&c.ecosystem))
+                })
+                .filter_map(|c| {
+                    if cancel.load(Ordering::Relaxed) {
+                        return None;
+                    }
+                    let canon = c.path.canonicalize().unwrap_or_else(|_| c.path.clone());
+                    if let Ok(mut seen) = seen_paths.lock() {
+                        if !seen.insert(canon) {
+                            return None;
+                        }
+                    }
+
+                    let (size_bytes, file_count) = compute_dir_size(&c.path, &cancel);
+                    if cancel.load(Ordering::Relaxed)
+                        || size_bytes == 0
+                        || size_bytes < options.min_size_bytes
+                    {
+                        return None;
+                    }
+
+                    let last_modified = fs::metadata(&c.path)
+                        .and_then(|m| m.modified())
+                        .unwrap_or(SystemTime::UNIX_EPOCH);
+                    let age_days = age_in_days(last_modified);
+
+                    let artifact_name = c
+                        .path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("cache")
+                        .to_string();
+
+                    let artifact = Artifact {
+                        path: c.path.clone(),
+                        project_root: c.path,
+                        project_name: c.label,
+                        artifact_name,
+                        ecosystem: c.ecosystem,
+                        kind: ArtifactKind::GlobalCache,
+                        size_bytes,
+                        file_count,
+                        age_days,
+                        last_modified,
+                    };
+
+                    let found = progress.artifacts_found.fetch_add(1, Ordering::Relaxed) + 1;
+                    let total = progress
+                        .total_bytes
+                        .fetch_add(size_bytes, Ordering::Relaxed)
+                        + size_bytes;
+                    if let Some(ref tx) = event_tx {
+                        let _ = tx.send(ScanEvent::ArtifactFound(artifact.clone()));
+                        let _ = tx.send(ScanEvent::Progress {
+                            dirs_scanned: progress.dirs_scanned.load(Ordering::Relaxed),
+                            artifacts_found: found,
+                            total_bytes: total,
+                        });
+                    }
+
+                    Some(artifact)
+                })
+                .collect();
+
+            artifacts.extend(cache_artifacts);
+        }
+
+        artifacts
+    });
 
     artifacts.sort_by_key(|a| std::cmp::Reverse(a.size_bytes));
     let cancelled = cancel.load(Ordering::Relaxed);

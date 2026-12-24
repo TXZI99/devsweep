@@ -157,11 +157,15 @@ pub(crate) struct GraphBuilder {
 
 impl GraphBuilder {
     pub fn new(source: DepSource, project_root: PathBuf) -> Self {
+        Self::with_capacity(source, project_root, 0)
+    }
+
+    pub fn with_capacity(source: DepSource, project_root: PathBuf, cap: usize) -> Self {
         Self {
             source,
             project_root,
-            nodes: Vec::new(),
-            key_to_id: HashMap::new(),
+            nodes: Vec::with_capacity(cap),
+            key_to_id: HashMap::with_capacity(cap),
             roots: Vec::new(),
             root_set: HashSet::new(),
             notes: None,
@@ -236,24 +240,23 @@ impl GraphBuilder {
     }
 
     pub fn finish(mut self) -> DepGraph {
-        // Sort roots and children deterministically (workspace members first, then alphabetical).
-        let sort_key = |nodes: &[DepNode], id: NodeId| -> (bool, bool, String, String) {
-            if let Some(n) = nodes.get(id.0) {
+        // Precompute compact sort keys once (avoids deep-cloning the entire node arena).
+        let keys: Vec<(bool, bool, String, String)> = self
+            .nodes
+            .iter()
+            .map(|n| {
                 (
                     !n.is_workspace_member,
                     n.is_dev,
                     n.name.to_ascii_lowercase(),
                     n.version.clone(),
                 )
-            } else {
-                (true, true, String::new(), String::new())
-            }
-        };
+            })
+            .collect();
 
-        let snapshot = self.nodes.clone();
-        self.roots.sort_by_key(|&a| sort_key(&snapshot, a));
+        self.roots.sort_by(|&a, &b| keys[a.0].cmp(&keys[b.0]));
         for node in &mut self.nodes {
-            node.children.sort_by_key(|&a| sort_key(&snapshot, a));
+            node.children.sort_by(|&a, &b| keys[a.0].cmp(&keys[b.0]));
         }
 
         // Count direct vs transitive accurately via BFS from roots.

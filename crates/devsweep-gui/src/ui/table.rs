@@ -4,7 +4,7 @@ use crate::theme::{
     TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, WARNING,
 };
 use devsweep_core::cleaner::DeleteMode;
-use devsweep_core::rules::{format_age, format_size, ArtifactKind};
+use devsweep_core::rules::{format_size, ArtifactKind};
 use egui::{Color32, Context, CornerRadius, RichText, Sense, Stroke, Ui};
 use egui_extras::{Column, TableBuilder};
 
@@ -49,7 +49,7 @@ pub fn render_center(app: &mut WorkbenchApp, ui: &mut Ui, ctx: &Context) {
         ui.add_space(8.0);
     }
 
-    // Proportional Ecosystem Disk Breakdown bar
+    // Cached Proportional Ecosystem Disk Breakdown bar
     render_breakdown_bar(app, ui);
     ui.add_space(8.0);
 
@@ -64,7 +64,8 @@ pub fn render_center(app: &mut WorkbenchApp, ui: &mut Ui, ctx: &Context) {
 fn render_top_toolbar(app: &mut WorkbenchApp, ui: &mut Ui, ctx: &Context) {
     let is_scanning = app.scan_worker.is_some();
     let is_cleaning = app.clean_worker.is_some();
-    let (sel_count, sel_bytes) = app.selected_stats();
+    let sel_count = app.cached_selected_count;
+    let sel_bytes = app.cached_selected_bytes;
 
     egui::Frame::new()
         .fill(BG_PANEL)
@@ -73,7 +74,6 @@ fn render_top_toolbar(app: &mut WorkbenchApp, ui: &mut Ui, ctx: &Context) {
         .inner_margin(egui::Margin::symmetric(12, 10))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                // Primary Scan / Cancel button
                 if is_scanning {
                     let cancel_btn = egui::Button::new(
                         RichText::new("Cancel Scan").strong().color(Color32::WHITE),
@@ -106,12 +106,11 @@ fn render_top_toolbar(app: &mut WorkbenchApp, ui: &mut Ui, ctx: &Context) {
                         app.start_scan(ctx);
                     }
 
-                    // Compact KPI metrics
                     ui.add_space(8.0);
                     kpi_chip(
                         ui,
                         "RECLAIMABLE",
-                        &format_size(app.total_reclaimable()),
+                        &format_size(app.cached_reclaimable),
                         WARNING,
                     );
                     kpi_chip(
@@ -137,7 +136,6 @@ fn render_top_toolbar(app: &mut WorkbenchApp, ui: &mut Ui, ctx: &Context) {
                     }
                 }
 
-                // Right side: Delete mode switcher + Clean Selected + Inspector toggle
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let insp_label = if app.inspector_open {
                         "Inspector >"
@@ -179,7 +177,6 @@ fn render_top_toolbar(app: &mut WorkbenchApp, ui: &mut Ui, ctx: &Context) {
                         app.show_confirm_modal = true;
                     }
 
-                    // Segmented Delete Mode selector
                     ui.add_space(4.0);
                     let mut mode_changed = false;
                     for mode in [DeleteMode::DryRun, DeleteMode::Permanent, DeleteMode::Trash] {
@@ -244,9 +241,8 @@ fn kpi_chip(ui: &mut Ui, label: &str, value: &str, color: Color32) {
 }
 
 fn render_breakdown_bar(app: &WorkbenchApp, ui: &mut Ui) {
-    let breakdown = app.ecosystem_breakdown();
-    let total: u64 = breakdown.iter().map(|&(_, b)| b).sum();
-    if total == 0 {
+    let total = app.cached_reclaimable;
+    if total == 0 || app.cached_breakdown.is_empty() {
         return;
     }
 
@@ -256,7 +252,7 @@ fn render_breakdown_bar(app: &WorkbenchApp, ui: &mut Ui) {
     painter.rect_filled(rect, CornerRadius::same(3), BG_SURFACE);
 
     let mut x = rect.left();
-    for &(eco, bytes) in &breakdown {
+    for &(eco, bytes) in &app.cached_breakdown {
         let frac = bytes as f32 / total as f32;
         let w = (rect.width() * frac).max(2.0);
         let seg_rect = egui::Rect::from_min_max(
@@ -271,7 +267,7 @@ fn render_breakdown_bar(app: &WorkbenchApp, ui: &mut Ui) {
         response.on_hover_ui(|ui| {
             ui.label(RichText::new("Reclaimable Breakdown").strong().size(12.0));
             ui.add_space(4.0);
-            for &(eco, bytes) in &breakdown {
+            for &(eco, bytes) in &app.cached_breakdown {
                 let pct = (bytes as f64 / total as f64) * 100.0;
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("■").color(ecosystem_color(eco)));
@@ -397,16 +393,10 @@ fn render_artifact_table(app: &mut WorkbenchApp, ui: &mut Ui, ctx: &Context) {
         return;
     }
 
-    let max_size = app
-        .filtered_indices
-        .iter()
-        .map(|&i| app.artifacts[i].size_bytes)
-        .max()
-        .unwrap_or(1)
-        .max(1);
-
+    let max_size = app.cached_max_size.max(1);
     let mut sort_clicked: Option<SortColumn> = None;
     let mut inspect_clicked: Option<usize> = None;
+    let mut toggle_selection: Option<(std::path::PathBuf, bool)> = None;
 
     egui::Frame::new()
         .fill(BG_PANEL)
@@ -419,13 +409,13 @@ fn render_artifact_table(app: &mut WorkbenchApp, ui: &mut Ui, ctx: &Context) {
                 .resizable(true)
                 .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
                 .sense(Sense::click())
-                .column(Column::exact(28.0)) // checkbox
-                .column(Column::initial(84.0).at_least(70.0)) // ecosystem
-                .column(Column::initial(54.0).at_least(48.0)) // kind
-                .column(Column::initial(165.0).at_least(110.0)) // project
-                .column(Column::initial(125.0).at_least(100.0)) // size
-                .column(Column::initial(74.0).at_least(60.0)) // age
-                .column(Column::remainder().at_least(150.0)); // path
+                .column(Column::exact(28.0))
+                .column(Column::initial(84.0).at_least(70.0))
+                .column(Column::initial(54.0).at_least(48.0))
+                .column(Column::initial(165.0).at_least(110.0))
+                .column(Column::initial(125.0).at_least(100.0))
+                .column(Column::initial(74.0).at_least(60.0))
+                .column(Column::remainder().at_least(150.0));
 
             let current_sort = app.sort_col;
             let sort_desc = app.sort_desc;
@@ -478,6 +468,7 @@ fn render_artifact_table(app: &mut WorkbenchApp, ui: &mut Ui, ctx: &Context) {
                         let row_idx = row.index();
                         let art_idx = app.filtered_indices[row_idx];
                         let artifact = &app.artifacts[art_idx];
+                        let row_cache = &app.row_caches[art_idx];
                         let is_inspected = app.inspected_path.as_ref() == Some(&artifact.path);
 
                         row.set_selected(is_inspected);
@@ -486,11 +477,7 @@ fn render_artifact_table(app: &mut WorkbenchApp, ui: &mut Ui, ctx: &Context) {
                         row.col(|ui| {
                             let mut checked = app.selected_paths.contains(&artifact.path);
                             if ui.checkbox(&mut checked, "").changed() {
-                                if checked {
-                                    app.selected_paths.insert(artifact.path.clone());
-                                } else {
-                                    app.selected_paths.remove(&artifact.path);
-                                }
+                                toggle_selection = Some((artifact.path.clone(), checked));
                             }
                         });
 
@@ -516,7 +503,7 @@ fn render_artifact_table(app: &mut WorkbenchApp, ui: &mut Ui, ctx: &Context) {
                                 });
                         });
 
-                        // Col 2: Type pill (PROJ / CACHE)
+                        // Col 2: Type pill
                         row.col(|ui| {
                             let (txt, col) = match artifact.kind {
                                 ArtifactKind::ProjectArtifact => ("PROJ", TEXT_MUTED),
@@ -537,11 +524,12 @@ fn render_artifact_table(app: &mut WorkbenchApp, ui: &mut Ui, ctx: &Context) {
                             );
                         });
 
-                        // Col 4: Size with subtle proportional heat bar
+                        // Col 4: Preformatted Size + subtle proportional bar
                         row.col(|ui| {
                             let rect = ui.available_rect_before_wrap();
                             let frac =
                                 (artifact.size_bytes as f32 / max_size as f32).clamp(0.02, 1.0);
+                            let sc = size_color(artifact.size_bytes);
                             let bar_rect = egui::Rect::from_min_max(
                                 egui::pos2(rect.left(), rect.bottom() - 3.0),
                                 egui::pos2(rect.left() + rect.width() * frac, rect.bottom() - 1.0),
@@ -549,27 +537,22 @@ fn render_artifact_table(app: &mut WorkbenchApp, ui: &mut Ui, ctx: &Context) {
                             ui.painter().rect_filled(
                                 bar_rect,
                                 CornerRadius::same(1),
-                                Color32::from_rgba_unmultiplied(
-                                    size_color(artifact.size_bytes).r(),
-                                    size_color(artifact.size_bytes).g(),
-                                    size_color(artifact.size_bytes).b(),
-                                    130,
-                                ),
+                                Color32::from_rgba_unmultiplied(sc.r(), sc.g(), sc.b(), 130),
                             );
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     ui.label(
-                                        RichText::new(format_size(artifact.size_bytes))
+                                        RichText::new(&row_cache.size_str)
                                             .monospace()
                                             .size(12.0)
-                                            .color(size_color(artifact.size_bytes)),
+                                            .color(sc),
                                     );
                                 },
                             );
                         });
 
-                        // Col 5: Age
+                        // Col 5: Preformatted Age
                         row.col(|ui| {
                             let age_col = if artifact.age_days >= 30 {
                                 SUCCESS
@@ -580,7 +563,7 @@ fn render_artifact_table(app: &mut WorkbenchApp, ui: &mut Ui, ctx: &Context) {
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     ui.label(
-                                        RichText::new(format_age(artifact.last_modified))
+                                        RichText::new(&row_cache.age_str)
                                             .monospace()
                                             .size(11.5)
                                             .color(age_col),
@@ -589,19 +572,20 @@ fn render_artifact_table(app: &mut WorkbenchApp, ui: &mut Ui, ctx: &Context) {
                             );
                         });
 
-                        // Col 6: Path
+                        // Col 6: Preformatted Path
                         row.col(|ui| {
-                            let path_str = artifact.path.display().to_string();
                             let lbl = ui.add(
                                 egui::Label::new(
-                                    RichText::new(&path_str)
+                                    RichText::new(&row_cache.path_str)
                                         .monospace()
                                         .size(11.5)
                                         .color(TEXT_MUTED),
                                 )
                                 .truncate(),
                             );
-                            lbl.on_hover_text(&path_str);
+                            if lbl.hovered() {
+                                lbl.on_hover_text(&row_cache.path_str);
+                            }
                         });
 
                         if row.response().clicked() {
@@ -611,16 +595,16 @@ fn render_artifact_table(app: &mut WorkbenchApp, ui: &mut Ui, ctx: &Context) {
                 });
         });
 
+    if let Some((path, selected)) = toggle_selection {
+        app.toggle_select_path(path, selected);
+    }
+
     if let Some(col) = sort_clicked {
         app.set_sort(col);
     }
 
     if let Some(art_idx) = inspect_clicked {
-        let artifact_clone = app.artifacts[art_idx].clone();
-        app.inspected_path = Some(artifact_clone.path.clone());
-        app.inspector_open = true;
-        app.dep_search_query.clear();
-        app.request_dep_analysis(&artifact_clone, ctx);
+        app.inspect_artifact(art_idx, ctx);
     }
 }
 

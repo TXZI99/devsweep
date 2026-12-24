@@ -1,8 +1,8 @@
 use crate::ui;
 use devsweep_core::cleaner::{clean_batch_streaming, CleanEvent, DeleteMode};
 use devsweep_core::config::{AppConfig, ScanRootConfig};
-use devsweep_core::deps::{analyze_project_dependencies, DepGraph};
-use devsweep_core::rules::{format_size, ArtifactKind, Ecosystem};
+use devsweep_core::deps::{analyze_project_dependencies, DepGraph, NodeId};
+use devsweep_core::rules::{format_age, format_size, ArtifactKind, Ecosystem};
 use devsweep_core::scanner::{scan_multi, Artifact, ScanEvent, ScanOptions};
 use egui::Context;
 use std::collections::{HashMap, HashSet};
@@ -12,6 +12,9 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
+
+const MAX_FLAT_DEP_ROWS: usize = 8_000;
+const MAX_DEP_DEPTH: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortColumn {
@@ -25,6 +28,50 @@ pub enum SortColumn {
 pub enum DepLoadState {
     Loading,
     Ready(Arc<DepGraph>),
+}
+
+/// Preformatted row display strings computed once per artifact (zero per-frame formatting).
+#[derive(Debug, Clone)]
+pub struct ArtifactRowCache {
+    pub size_str: String,
+    pub age_str: String,
+    pub path_str: String,
+    pub lower_haystack: String,
+}
+
+impl ArtifactRowCache {
+    pub fn from_artifact(a: &Artifact) -> Self {
+        let path_str = a.path.display().to_string();
+        let lower_haystack = format!(
+            "{} {} {} {}",
+            path_str.to_ascii_lowercase(),
+            a.project_name.to_ascii_lowercase(),
+            a.ecosystem.label().to_ascii_lowercase(),
+            a.artifact_name.to_ascii_lowercase()
+        );
+        Self {
+            size_str: format_size(a.size_bytes),
+            age_str: format_age(a.last_modified),
+            path_str,
+            lower_haystack,
+        }
+    }
+}
+
+/// A single precomputed visible row for the virtualized dependency tree (`show_rows`).
+#[derive(Debug, Clone)]
+pub struct FlatDepRow {
+    pub row_key: u64,
+    pub node_id: NodeId,
+    pub depth: usize,
+    pub label: String,
+    pub has_children: bool,
+    pub is_expanded: bool,
+    pub is_match: bool,
+    pub is_workspace_member: bool,
+    pub is_direct: bool,
+    pub is_cycle: bool,
+    pub is_deduped: bool,
 }
 
 pub struct ScanWorker {
@@ -56,11 +103,19 @@ pub struct StatusBanner {
 pub struct WorkbenchApp {
     pub config: AppConfig,
 
-    // Discovered items & view state
+    // Discovered items & preformatted row cache
     pub artifacts: Vec<Artifact>,
+    pub row_caches: Vec<ArtifactRowCache>,
     pub filtered_indices: Vec<usize>,
     pub selected_paths: HashSet<PathBuf>,
     pub inspected_path: Option<PathBuf>,
+
+    // Cached aggregates (zero per-frame HashMap/sum/sort allocations)
+    pub cached_reclaimable: u64,
+    pub cached_max_size: u64,
+    pub cached_breakdown: Vec<(Ecosystem, u64)>,
+    pub cached_selected_count: usize,
+    pub cached_selected_bytes: u64,
 
     // Filters & sorting
     pub search_query: String,
@@ -75,8 +130,11 @@ pub struct WorkbenchApp {
     pub dep_rx: Option<Receiver<DepResultMsg>>,
     pub dep_tx: mpsc::Sender<DepResultMsg>,
 
-    // Inspector UI state
+    // Virtualized dependency tree state
     pub dep_search_query: String,
+    pub expanded_dep_rows: HashSet<u64>,
+    pub flat_dep_rows: Vec<FlatDepRow>,
+    pub dep_truncated: bool,
     pub inspector_open: bool,
 
     // Modals & telemetry
@@ -96,9 +154,15 @@ impl WorkbenchApp {
         Self {
             config,
             artifacts: Vec::new(),
+            row_caches: Vec::new(),
             filtered_indices: Vec::new(),
             selected_paths: HashSet::new(),
             inspected_path: None,
+            cached_reclaimable: 0,
+            cached_max_size: 1,
+            cached_breakdown: Vec::new(),
+            cached_selected_count: 0,
+            cached_selected_bytes: 0,
             search_query: String::new(),
             enabled_ecosystems,
             sort_col: SortColumn::Size,
@@ -109,6 +173,9 @@ impl WorkbenchApp {
             dep_rx: Some(dep_rx),
             dep_tx,
             dep_search_query: String::new(),
+            expanded_dep_rows: HashSet::new(),
+            flat_dep_rows: Vec::new(),
+            dep_truncated: false,
             inspector_open: true,
             show_confirm_modal: false,
             last_scan_elapsed: None,
@@ -162,15 +229,19 @@ impl WorkbenchApp {
         }
 
         self.artifacts.clear();
+        self.row_caches.clear();
         self.filtered_indices.clear();
         self.selected_paths.clear();
         self.inspected_path = None;
         self.dep_cache.clear();
+        self.flat_dep_rows.clear();
+        self.expanded_dep_rows.clear();
         self.status_banner = None;
         self.last_scan_elapsed = None;
+        self.recompute_cached_stats();
 
         let options = ScanOptions {
-            min_size_bytes: 0, // Apply UI filters live without rescanning
+            min_size_bytes: 0,
             older_than_days: None,
             ecosystems: None,
             max_depth: None,
@@ -216,11 +287,32 @@ impl WorkbenchApp {
         }
     }
 
-    pub fn request_dep_analysis(&mut self, artifact: &Artifact, ctx: &Context) {
+    pub fn inspect_artifact(&mut self, art_idx: usize, ctx: &Context) {
+        let Some(artifact) = self.artifacts.get(art_idx).cloned() else {
+            return;
+        };
+        let already_same = self.inspected_path.as_ref() == Some(&artifact.path);
+        self.inspected_path = Some(artifact.path.clone());
+        self.inspector_open = true;
+
+        if already_same {
+            return;
+        }
+
+        self.dep_search_query.clear();
+        self.expanded_dep_rows.clear();
+        self.flat_dep_rows.clear();
+        self.dep_truncated = false;
+
         if artifact.kind != ArtifactKind::ProjectArtifact {
             return;
         }
+
         let key = (artifact.project_root.clone(), artifact.ecosystem);
+        if let Some(DepLoadState::Ready(_)) = self.dep_cache.get(&key) {
+            self.rebuild_dep_flat_rows();
+            return;
+        }
         if self.dep_cache.contains_key(&key) {
             return;
         }
@@ -234,6 +326,184 @@ impl WorkbenchApp {
             let _ = tx.send((key, Arc::new(graph)));
             ctx_clone.request_repaint();
         });
+    }
+
+    pub fn toggle_dep_row_expand(&mut self, row_key: u64) {
+        if !self.expanded_dep_rows.remove(&row_key) {
+            self.expanded_dep_rows.insert(row_key);
+        }
+        self.rebuild_dep_flat_rows();
+    }
+
+    pub fn collapse_all_deps(&mut self) {
+        self.expanded_dep_rows.clear();
+        self.rebuild_dep_flat_rows();
+    }
+
+    /// Flattens the current inspected project's dependency DAG into a bounded,
+    /// diamond-deduplicated `Vec<FlatDepRow>` for O(visible_rows) virtualized rendering.
+    pub fn rebuild_dep_flat_rows(&mut self) {
+        self.flat_dep_rows.clear();
+        self.dep_truncated = false;
+
+        let Some(artifact) = self.inspected_artifact() else {
+            return;
+        };
+        if artifact.kind != ArtifactKind::ProjectArtifact {
+            return;
+        }
+        let key = (artifact.project_root.clone(), artifact.ecosystem);
+        let Some(DepLoadState::Ready(graph)) = self.dep_cache.get(&key) else {
+            return;
+        };
+        let graph = Arc::clone(graph);
+
+        let filtering = !self.dep_search_query.trim().is_empty();
+        let (exact_matches, visible_nodes) = if filtering {
+            graph.matching_subgraph(&self.dep_search_query)
+        } else {
+            (HashSet::new(), HashSet::new())
+        };
+
+        if filtering && exact_matches.is_empty() {
+            return;
+        }
+
+        // Track already-expanded NodeIds across the entire flat view (like `cargo tree` `(*)` dedup)
+        // so diamond DAGs NEVER suffer exponential path explosion!
+        let mut expanded_dag_nodes: HashSet<NodeId> = HashSet::new();
+        let mut path_stack: HashSet<NodeId> = HashSet::new();
+
+        for &root_id in &graph.roots {
+            if filtering && !visible_nodes.contains(&root_id) {
+                continue;
+            }
+            let root_key = fnv_step(0xcbf2_9ce4_8422_2325, root_id.0 as u64);
+            // Auto-open workspace member roots on initial load if not explicitly collapsed.
+            let is_ws_root = graph.node(root_id).is_some_and(|n| n.is_workspace_member);
+            if is_ws_root && !filtering && self.expanded_dep_rows.is_empty() {
+                // Only auto-expand the FIRST workspace member initially so the tree starts clean & compact.
+                if Some(&root_id) == graph.roots.first() {
+                    self.expanded_dep_rows.insert(root_key);
+                }
+            }
+
+            self.flatten_dep_node(
+                &graph,
+                root_id,
+                root_key,
+                0,
+                filtering,
+                &exact_matches,
+                &visible_nodes,
+                &mut path_stack,
+                &mut expanded_dag_nodes,
+            );
+            if self.dep_truncated {
+                break;
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn flatten_dep_node(
+        &mut self,
+        graph: &DepGraph,
+        node_id: NodeId,
+        row_key: u64,
+        depth: usize,
+        filtering: bool,
+        exact_matches: &HashSet<NodeId>,
+        visible_nodes: &HashSet<NodeId>,
+        path_stack: &mut HashSet<NodeId>,
+        expanded_dag_nodes: &mut HashSet<NodeId>,
+    ) {
+        if self.flat_dep_rows.len() >= MAX_FLAT_DEP_ROWS {
+            self.dep_truncated = true;
+            return;
+        }
+
+        let Some(node) = graph.node(node_id) else {
+            return;
+        };
+
+        let is_cycle = depth > MAX_DEP_DEPTH || !path_stack.insert(node_id);
+        let is_match = exact_matches.contains(&node_id);
+
+        if is_cycle {
+            self.flat_dep_rows.push(FlatDepRow {
+                row_key,
+                node_id,
+                depth,
+                label: format_node_label(node, true, false),
+                has_children: false,
+                is_expanded: false,
+                is_match,
+                is_workspace_member: node.is_workspace_member,
+                is_direct: node.is_direct,
+                is_cycle: true,
+                is_deduped: false,
+            });
+            return;
+        }
+
+        let visible_children: Vec<NodeId> = node
+            .children
+            .iter()
+            .copied()
+            .filter(|cid| !filtering || visible_nodes.contains(cid))
+            .collect();
+        let has_children = !visible_children.is_empty();
+
+        let wants_expand = has_children
+            && (if filtering {
+                // In search mode, auto-expand ancestors leading to matches (but not already-expanded diamonds).
+                visible_children
+                    .iter()
+                    .any(|cid| visible_nodes.contains(cid))
+            } else {
+                self.expanded_dep_rows.contains(&row_key)
+            });
+
+        // Deduplicate already-expanded subgraphs in diamond DAGs (`cargo tree` `(*)` rule).
+        let is_deduped = wants_expand && !expanded_dag_nodes.insert(node_id);
+        let is_expanded = wants_expand && !is_deduped;
+
+        self.flat_dep_rows.push(FlatDepRow {
+            row_key,
+            node_id,
+            depth,
+            label: format_node_label(node, false, is_deduped),
+            has_children: has_children && !is_deduped,
+            is_expanded,
+            is_match,
+            is_workspace_member: node.is_workspace_member,
+            is_direct: node.is_direct,
+            is_cycle: false,
+            is_deduped,
+        });
+
+        if is_expanded {
+            for child_id in visible_children {
+                let child_key = fnv_step(row_key, child_id.0 as u64);
+                self.flatten_dep_node(
+                    graph,
+                    child_id,
+                    child_key,
+                    depth + 1,
+                    filtering,
+                    exact_matches,
+                    visible_nodes,
+                    path_stack,
+                    expanded_dag_nodes,
+                );
+                if self.dep_truncated {
+                    break;
+                }
+            }
+        }
+
+        path_stack.remove(&node_id);
     }
 
     pub fn start_clean(&mut self, ctx: &Context) {
@@ -315,6 +585,8 @@ impl WorkbenchApp {
                         worker.total_bytes = total_bytes;
                     }
                     ScanEvent::ArtifactFound(artifact) => {
+                        self.row_caches
+                            .push(ArtifactRowCache::from_artifact(&artifact));
                         self.artifacts.push(artifact);
                         added_any = true;
                     }
@@ -351,10 +623,15 @@ impl WorkbenchApp {
         }
 
         // Poll async dependency graph results
+        let mut dep_updated = false;
         if let Some(ref rx) = self.dep_rx {
             while let Ok((key, graph)) = rx.try_recv() {
                 self.dep_cache.insert(key, DepLoadState::Ready(graph));
+                dep_updated = true;
             }
+        }
+        if dep_updated {
+            self.rebuild_dep_flat_rows();
         }
 
         // Poll batch clean worker
@@ -390,10 +667,19 @@ impl WorkbenchApp {
             self.clean_worker = None;
             let removed_set: HashSet<PathBuf> = removed_paths.into_iter().collect();
             if mode != DeleteMode::DryRun {
-                self.artifacts.retain(|a| !removed_set.contains(&a.path));
+                let mut i = 0;
+                while i < self.artifacts.len() {
+                    if removed_set.contains(&self.artifacts[i].path) {
+                        self.artifacts.swap_remove(i);
+                        self.row_caches.swap_remove(i);
+                    } else {
+                        i += 1;
+                    }
+                }
                 if let Some(ref insp) = self.inspected_path {
                     if removed_set.contains(insp) {
                         self.inspected_path = None;
+                        self.flat_dep_rows.clear();
                     }
                 }
             }
@@ -437,7 +723,7 @@ impl WorkbenchApp {
             .artifacts
             .iter()
             .enumerate()
-            .filter(|(_, a)| {
+            .filter(|&(idx, a)| {
                 if !self.enabled_ecosystems.contains(&a.ecosystem) {
                     return false;
                 }
@@ -450,10 +736,7 @@ impl WorkbenchApp {
                 if q.is_empty() {
                     return true;
                 }
-                a.path.to_string_lossy().to_ascii_lowercase().contains(&q)
-                    || a.project_name.to_ascii_lowercase().contains(&q)
-                    || a.ecosystem.label().to_ascii_lowercase().contains(&q)
-                    || a.artifact_name.to_ascii_lowercase().contains(&q)
+                self.row_caches[idx].lower_haystack.contains(&q)
             })
             .map(|(i, _)| i)
             .collect();
@@ -481,6 +764,44 @@ impl WorkbenchApp {
         });
 
         self.filtered_indices = indices;
+        self.recompute_cached_stats();
+    }
+
+    pub fn recompute_cached_stats(&mut self) {
+        let mut reclaimable = 0u64;
+        let mut max_size = 1u64;
+        let mut totals: HashMap<Ecosystem, u64> = HashMap::new();
+
+        for &i in &self.filtered_indices {
+            let a = &self.artifacts[i];
+            reclaimable = reclaimable.saturating_add(a.size_bytes);
+            if a.size_bytes > max_size {
+                max_size = a.size_bytes;
+            }
+            *totals.entry(a.ecosystem).or_insert(0) += a.size_bytes;
+        }
+
+        let mut breakdown: Vec<(Ecosystem, u64)> =
+            totals.into_iter().filter(|&(_, b)| b > 0).collect();
+        breakdown.sort_by_key(|&(_, b)| std::cmp::Reverse(b));
+
+        self.cached_reclaimable = reclaimable;
+        self.cached_max_size = max_size;
+        self.cached_breakdown = breakdown;
+        self.recompute_selection_stats();
+    }
+
+    pub fn recompute_selection_stats(&mut self) {
+        let mut count = 0usize;
+        let mut bytes = 0u64;
+        for a in &self.artifacts {
+            if self.selected_paths.contains(&a.path) {
+                count += 1;
+                bytes = bytes.saturating_add(a.size_bytes);
+            }
+        }
+        self.cached_selected_count = count;
+        self.cached_selected_bytes = bytes;
     }
 
     pub fn set_sort(&mut self, col: SortColumn) {
@@ -493,29 +814,20 @@ impl WorkbenchApp {
         self.rebuild_view();
     }
 
-    pub fn total_reclaimable(&self) -> u64 {
-        self.filtered_indices
-            .iter()
-            .map(|&i| self.artifacts[i].size_bytes)
-            .sum()
-    }
-
-    pub fn selected_stats(&self) -> (usize, u64) {
-        let mut count = 0usize;
-        let mut bytes = 0u64;
-        for a in &self.artifacts {
-            if self.selected_paths.contains(&a.path) {
-                count += 1;
-                bytes = bytes.saturating_add(a.size_bytes);
-            }
+    pub fn toggle_select_path(&mut self, path: PathBuf, selected: bool) {
+        if selected {
+            self.selected_paths.insert(path);
+        } else {
+            self.selected_paths.remove(&path);
         }
-        (count, bytes)
+        self.recompute_selection_stats();
     }
 
     pub fn select_all_visible(&mut self) {
         for &i in &self.filtered_indices {
             self.selected_paths.insert(self.artifacts[i].path.clone());
         }
+        self.recompute_selection_stats();
     }
 
     pub fn select_stale_visible(&mut self, min_days: u64) {
@@ -525,26 +837,21 @@ impl WorkbenchApp {
                 self.selected_paths.insert(a.path.clone());
             }
         }
+        self.recompute_selection_stats();
     }
 
     pub fn clear_selection(&mut self) {
         self.selected_paths.clear();
+        self.recompute_selection_stats();
+    }
+
+    pub fn inspected_index(&self) -> Option<usize> {
+        let path = self.inspected_path.as_ref()?;
+        self.artifacts.iter().position(|a| &a.path == path)
     }
 
     pub fn inspected_artifact(&self) -> Option<&Artifact> {
-        let path = self.inspected_path.as_ref()?;
-        self.artifacts.iter().find(|a| &a.path == path)
-    }
-
-    pub fn ecosystem_breakdown(&self) -> Vec<(Ecosystem, u64)> {
-        let mut totals: HashMap<Ecosystem, u64> = HashMap::new();
-        for &i in &self.filtered_indices {
-            let a = &self.artifacts[i];
-            *totals.entry(a.ecosystem).or_insert(0) += a.size_bytes;
-        }
-        let mut list: Vec<(Ecosystem, u64)> = totals.into_iter().filter(|&(_, b)| b > 0).collect();
-        list.sort_by_key(|&(_, b)| std::cmp::Reverse(b));
-        list
+        self.inspected_index().and_then(|i| self.artifacts.get(i))
     }
 }
 
@@ -553,9 +860,39 @@ impl eframe::App for WorkbenchApp {
         self.poll_workers();
 
         if self.scan_worker.is_some() || self.clean_worker.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(50));
+            ctx.request_repaint_after(Duration::from_millis(60));
         }
 
         ui::render_workbench(self, ctx);
     }
+}
+
+fn fnv_step(hash: u64, val: u64) -> u64 {
+    (hash ^ val).wrapping_mul(0x0000_0100_0000_01b3)
+}
+
+fn format_node_label(
+    node: &devsweep_core::deps::DepNode,
+    is_cycle: bool,
+    is_deduped: bool,
+) -> String {
+    let mut s = String::with_capacity(node.name.len() + node.version.len() + 24);
+    s.push_str(&node.name);
+    if !node.version.is_empty() {
+        s.push('@');
+        s.push_str(&node.version);
+    }
+    if node.is_workspace_member {
+        s.push_str(" [workspace]");
+    } else if node.is_dev {
+        s.push_str(" [dev]");
+    }
+    if is_cycle {
+        s.push_str(" (cycle)");
+    } else if is_deduped {
+        s.push_str(" (*)");
+    } else if !node.children.is_empty() {
+        s.push_str(&format!(" ({})", node.children.len()));
+    }
+    s
 }

@@ -8,7 +8,8 @@ use devsweep_core::rules::format_size;
 use egui::{Align2, Color32, Context, CornerRadius, RichText, Stroke};
 
 pub fn render_confirm_modal(app: &mut WorkbenchApp, ctx: &Context) {
-    let (count, bytes) = app.selected_stats();
+    let count = app.cached_selected_count;
+    let bytes = app.cached_selected_bytes;
     let mode = app.config.default_delete_mode;
 
     let (title, accent, summary_verb) = match mode {
@@ -29,11 +30,12 @@ pub fn render_confirm_modal(app: &mut WorkbenchApp, ctx: &Context) {
         ),
     };
 
-    let selected_paths: Vec<(String, String)> = app
+    let selected_indices: Vec<usize> = app
         .artifacts
         .iter()
-        .filter(|a| app.selected_paths.contains(&a.path))
-        .map(|a| (format_size(a.size_bytes), a.path.display().to_string()))
+        .enumerate()
+        .filter(|(_, a)| app.selected_paths.contains(&a.path))
+        .map(|(i, _)| i)
         .collect();
 
     let mut confirm = false;
@@ -77,20 +79,23 @@ pub fn render_confirm_modal(app: &mut WorkbenchApp, ctx: &Context) {
                 .corner_radius(CornerRadius::same(4))
                 .inner_margin(egui::Margin::same(8))
                 .show(ui, |ui| {
-                    egui::ScrollArea::vertical()
-                        .max_height(190.0)
-                        .show(ui, |ui| {
-                            for (sz, p) in &selected_paths {
+                    egui::ScrollArea::vertical().max_height(190.0).show_rows(
+                        ui,
+                        18.0,
+                        selected_indices.len(),
+                        |ui, range| {
+                            for idx in range {
+                                let cache = &app.row_caches[selected_indices[idx]];
                                 ui.horizontal(|ui| {
                                     ui.label(
-                                        RichText::new(format!("{sz:>10}"))
+                                        RichText::new(format!("{:>10}", cache.size_str))
                                             .monospace()
                                             .size(11.5)
                                             .color(WARNING),
                                     );
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new(p)
+                                            RichText::new(&cache.path_str)
                                                 .monospace()
                                                 .size(11.5)
                                                 .color(TEXT_PRIMARY),
@@ -99,7 +104,8 @@ pub fn render_confirm_modal(app: &mut WorkbenchApp, ctx: &Context) {
                                     );
                                 });
                             }
-                        });
+                        },
+                    );
                 });
 
             ui.add_space(12.0);

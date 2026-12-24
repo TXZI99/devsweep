@@ -18,9 +18,9 @@ clap = { version = "4.5", features = ["derive"] }
 crossterm = "0.28"
 devsweep-core = { path = "crates/devsweep-core" }
 directories = "6.0"
-eframe = "0.31"
-egui = "0.31"
-egui_extras = "0.31"
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+egui = { version = "0.31", default-features = false, features = ["default_fonts"] }
+egui_extras = { version = "0.31", default-features = false }
 open = "5.3"
 ratatui = "0.29"
 rayon = "1.10"
@@ -36,3 +36,4 @@ opt-level = 3
 lto = true
 codegen-units = 1
 strip = true
+panic = "abort"
