@@ -2,7 +2,7 @@ use crate::state::WorkbenchApp;
 use crate::theme::{
     ecosystem_color, ACCENT, BG_SURFACE, BORDER_SUBTLE, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY,
 };
-use devsweep_core::rules::Ecosystem;
+use devsweep_core::rules::{clean_path_display, Ecosystem};
 use egui::{Color32, Context, CornerRadius, RichText, Stroke, Ui};
 
 const MIN_SIZE_PRESETS: &[(&str, u64)] = &[
@@ -79,13 +79,13 @@ pub fn render_sidebar(app: &mut WorkbenchApp, ui: &mut Ui, _ctx: &Context) {
                 let mut changed = false;
 
                 for (idx, root) in app.config.scan_roots.iter_mut().enumerate() {
+                    let full_path = clean_path_display(&root.path);
                     let folder_name = root
                         .path
                         .file_name()
                         .and_then(|n| n.to_str())
                         .map(ToString::to_string)
-                        .unwrap_or_else(|| root.path.display().to_string());
-                    let full_path = root.path.display().to_string();
+                        .unwrap_or_else(|| full_path.clone());
 
                     egui::Frame::new()
                         .fill(BG_SURFACE)

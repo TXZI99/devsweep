@@ -1,7 +1,9 @@
 use anyhow::{bail, Result};
 use clap::Parser;
 use devsweep_core::cleaner::{delete_artifact, DeleteMode};
-use devsweep_core::rules::{format_age, format_size, parse_size, ArtifactKind, Ecosystem};
+use devsweep_core::rules::{
+    clean_path_display, format_age, format_size, parse_size, ArtifactKind, Ecosystem,
+};
 use devsweep_core::scanner::{scan_directory, Artifact, ScanOptions};
 use std::collections::HashSet;
 use std::io::{self, Write};
@@ -209,9 +211,8 @@ fn print_table(artifacts: &[Artifact], root: &std::path::Path) {
         let display_path = a
             .path
             .strip_prefix(root)
-            .unwrap_or(&a.path)
-            .display()
-            .to_string();
+            .map(clean_path_display)
+            .unwrap_or_else(|_| clean_path_display(&a.path));
         println!(
             "{:<10} {:<7} {:>10} {:>10}  {}",
             a.ecosystem.label(),

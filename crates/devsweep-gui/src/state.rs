@@ -2,7 +2,7 @@ use crate::ui;
 use devsweep_core::cleaner::{clean_batch_streaming, CleanEvent, DeleteMode};
 use devsweep_core::config::{AppConfig, ScanRootConfig};
 use devsweep_core::deps::{analyze_project_dependencies, DepGraph, NodeId};
-use devsweep_core::rules::{format_age, format_size, ArtifactKind, Ecosystem};
+use devsweep_core::rules::{clean_path_display, format_age, format_size, ArtifactKind, Ecosystem};
 use devsweep_core::scanner::{scan_multi, Artifact, ScanEvent, ScanOptions};
 use egui::Context;
 use std::collections::{HashMap, HashSet};
@@ -41,7 +41,7 @@ pub struct ArtifactRowCache {
 
 impl ArtifactRowCache {
     pub fn from_artifact(a: &Artifact) -> Self {
-        let path_str = a.path.display().to_string();
+        let path_str = clean_path_display(&a.path);
         let lower_haystack = format!(
             "{} {} {} {}",
             path_str.to_ascii_lowercase(),

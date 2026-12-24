@@ -386,6 +386,18 @@ fn parent_has_marker(parent_dir: &Path, marker: ParentMarker) -> bool {
     }
 }
 
+/// Formats a path for human display, stripping Windows' verbatim `\\?\` prefix.
+pub fn clean_path_display(path: &Path) -> String {
+    let raw = path.display().to_string();
+    if let Some(stripped) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{stripped}")
+    } else if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        stripped.to_string()
+    } else {
+        raw
+    }
+}
+
 /// Human-readable binary byte size (e.g., `1.42 GB`, `318.4 MB`).
 pub fn format_size(bytes: u64) -> String {
     const KB: f64 = 1024.0;

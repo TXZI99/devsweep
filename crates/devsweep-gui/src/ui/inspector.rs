@@ -273,15 +273,22 @@ fn render_virtualized_dep_tree(
             });
 
         ui.label(
-            RichText::new(format!(
-                "Direct: {}  |  Transitive: {}  |  Total: {}",
-                graph.direct_count,
-                graph.transitive_count,
-                graph.total_packages()
-            ))
-            .monospace()
-            .size(11.0)
-            .color(TEXT_MUTED),
+            RichText::new(format!("Direct: {}", graph.direct_count))
+                .monospace()
+                .size(11.0)
+                .color(TEXT_MUTED),
+        );
+        ui.label(
+            RichText::new(format!("Transitive: {}", graph.transitive_count))
+                .monospace()
+                .size(11.0)
+                .color(TEXT_MUTED),
+        );
+        ui.label(
+            RichText::new(format!("Total: {}", graph.total_packages()))
+                .monospace()
+                .size(11.0)
+                .color(TEXT_MUTED),
         );
     });
 

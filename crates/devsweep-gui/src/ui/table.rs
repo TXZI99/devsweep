@@ -71,8 +71,9 @@ fn render_top_toolbar(app: &mut WorkbenchApp, ui: &mut Ui, ctx: &Context) {
         .fill(BG_PANEL)
         .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
         .corner_radius(CornerRadius::same(5))
-        .inner_margin(egui::Margin::symmetric(12, 10))
+        .inner_margin(egui::Margin::symmetric(12, 8))
         .show(ui, |ui| {
+            // Row 1: Action controls (Scan/Cancel on left; Mode + Clean + Inspector on right)
             ui.horizontal(|ui| {
                 if is_scanning {
                     let cancel_btn = egui::Button::new(
@@ -84,19 +85,6 @@ fn render_top_toolbar(app: &mut WorkbenchApp, ui: &mut Ui, ctx: &Context) {
                         app.cancel_scan();
                     }
                     ui.spinner();
-                    if let Some(ref w) = app.scan_worker {
-                        ui.label(
-                            RichText::new(format!(
-                                "{} dirs | {} items | {}",
-                                w.dirs_scanned,
-                                w.artifacts_found,
-                                format_size(w.total_bytes)
-                            ))
-                            .monospace()
-                            .size(12.0)
-                            .color(ACCENT),
-                        );
-                    }
                 } else {
                     let scan_btn =
                         egui::Button::new(RichText::new("Scan").strong().color(Color32::WHITE))
@@ -104,35 +92,6 @@ fn render_top_toolbar(app: &mut WorkbenchApp, ui: &mut Ui, ctx: &Context) {
                             .corner_radius(CornerRadius::same(4));
                     if ui.add_enabled(!is_cleaning, scan_btn).clicked() {
                         app.start_scan(ctx);
-                    }
-
-                    ui.add_space(8.0);
-                    kpi_chip(
-                        ui,
-                        "RECLAIMABLE",
-                        &format_size(app.cached_reclaimable),
-                        WARNING,
-                    );
-                    kpi_chip(
-                        ui,
-                        "SELECTED",
-                        &format!("{} ({sel_count})", format_size(sel_bytes)),
-                        ACCENT,
-                    );
-                    if app.total_freed_bytes > 0 {
-                        kpi_chip(ui, "FREED", &format_size(app.total_freed_bytes), SUCCESS);
-                    }
-                    if let Some(elapsed) = app.last_scan_elapsed {
-                        ui.label(
-                            RichText::new(format!(
-                                "{:.2}s ({} dirs)",
-                                elapsed.as_secs_f64(),
-                                app.last_scan_dirs
-                            ))
-                            .monospace()
-                            .size(11.0)
-                            .color(TEXT_FAINT),
-                        );
                     }
                 }
 
@@ -217,6 +176,52 @@ fn render_top_toolbar(app: &mut WorkbenchApp, ui: &mut Ui, ctx: &Context) {
                     }
                 });
             });
+
+            // Row 2: Telemetry / KPI strip (wraps cleanly at any window width, zero overlap)
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if let Some(ref w) = app.scan_worker {
+                    ui.label(
+                        RichText::new(format!(
+                            "Scanning... {} dirs  ·  {} items  ·  {}",
+                            w.dirs_scanned,
+                            w.artifacts_found,
+                            format_size(w.total_bytes)
+                        ))
+                        .monospace()
+                        .size(11.5)
+                        .color(ACCENT),
+                    );
+                } else {
+                    kpi_chip(
+                        ui,
+                        "RECLAIMABLE",
+                        &format_size(app.cached_reclaimable),
+                        WARNING,
+                    );
+                    kpi_chip(
+                        ui,
+                        "SELECTED",
+                        &format!("{} ({sel_count})", format_size(sel_bytes)),
+                        ACCENT,
+                    );
+                    if app.total_freed_bytes > 0 {
+                        kpi_chip(ui, "FREED", &format_size(app.total_freed_bytes), SUCCESS);
+                    }
+                    if let Some(elapsed) = app.last_scan_elapsed {
+                        ui.label(
+                            RichText::new(format!(
+                                "{:.2}s · {} dirs",
+                                elapsed.as_secs_f64(),
+                                app.last_scan_dirs
+                            ))
+                            .monospace()
+                            .size(11.0)
+                            .color(TEXT_FAINT),
+                        );
+                    }
+                }
+            });
         });
 }
 
@@ -283,10 +288,11 @@ fn render_breakdown_bar(app: &WorkbenchApp, ui: &mut Ui) {
 }
 
 fn render_table_controls(app: &mut WorkbenchApp, ui: &mut Ui) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
+        let search_w = (ui.available_width() - 370.0).clamp(150.0, 260.0);
         let search = ui.add(
             egui::TextEdit::singleline(&mut app.search_query)
-                .desired_width(260.0)
+                .desired_width(search_w)
                 .hint_text("Filter path, project, ecosystem..."),
         );
         if search.changed() {
