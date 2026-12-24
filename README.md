@@ -1,12 +1,25 @@
-# devsweep
+<p align="center">
+  <img src="crates/devsweep-gui/assets/icon.png" alt="devsweep icon" width="76" />
+</p>
 
-[![CI](https://github.com/TXZI99/devsweep/actions/workflows/ci.yml/badge.svg)](https://github.com/TXZI99/devsweep/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/built%20with-Rust-orange.svg)](https://www.rust-lang.org/)
+<h1 align="center">devsweep</h1>
 
-**Reclaim gigabytes of developer disk space in seconds — and inspect why your projects are bloated.**
+<p align="center">
+  <strong>Reclaim gigabytes of developer disk space in seconds — and inspect why your projects are bloated.</strong>
+</p>
 
-`devsweep` ships as both a **pure-Rust native GPU-accelerated Desktop Workbench (`devsweep-gui`)** and an **ultra-lean CLI / TUI (`devsweep`)**, backed by a shared parallel Rust engine (`devsweep-core`).
+<p align="center">
+  <a href="https://github.com/TXZI99/devsweep/actions/workflows/ci.yml"><img src="https://github.com/TXZI99/devsweep/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/TXZI99/devsweep/releases"><img src="https://img.shields.io/github/v/release/TXZI99/devsweep?color=4c8df6" alt="Release" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/built%20with-Rust-orange.svg" alt="Built with Rust" /></a>
+</p>
+
+<p align="center">
+  <img src="docs/screenshot-gui.jpg" alt="devsweep native Rust desktop workbench scanning 124,872 directories in 5.04s with live Cargo.lock transitive dependency tree" width="100%" />
+</p>
+
+`devsweep` ships as both a **pure-Rust native GPU-accelerated Desktop Workbench (`devsweep-gui`, ~4.3 MB)** and an **ultra-lean CLI / TUI (`devsweep`, ~1.0 MB)**, backed by a shared parallel Rust engine (`devsweep-core`). Zero Electron, zero WebView bloat.
 
 ---
 

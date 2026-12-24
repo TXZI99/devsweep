@@ -2,6 +2,13 @@
 
 All notable changes to `devsweep` are documented in this file.
 
+## [0.2.1] - 2026-12-25
+
+### Added
+- Custom `DE` + broom-`V` brand icon embedded into both the native window/taskbar (`icon_64.rgba`) and Windows executable resource (`icon.ico`).
+- High-contrast desktop workbench screenshot in `README.md` and 1280x640 GitHub Social Preview banner (`docs/social-preview.png`).
+- `CONTRIBUTING.md`, `CHANGELOG.md`, and GitHub Issue templates (bug report & ecosystem request).
+
 ## [0.2.0] - 2026-12-25
 
 ### Added
