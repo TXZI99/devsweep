@@ -1,6 +1,6 @@
 # 🧹 devsweep
 
-[![CI](https://github.com/YOUR_USERNAME/devsweep/actions/workflows/ci.yml/badge.svg)](https://github.com/YOUR_USERNAME/devsweep/actions/workflows/ci.yml)
+[![CI](https://github.com/TXZI99/devsweep/actions/workflows/ci.yml/badge.svg)](https://github.com/TXZI99/devsweep/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/built%20with-Rust-orange.svg)](https://www.rust-lang.org/)
 
@@ -67,7 +67,7 @@ cargo install --path .
 ### Build Locally
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/devsweep.git
+git clone https://github.com/TXZI99/devsweep.git
 cd devsweep
 cargo build --release
 # Binary is at ./target/release/devsweep (or devsweep.exe on Windows)
