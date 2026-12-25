@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 /// Dedicated bounded Rayon pool leaving at least 1 core free so desktop UI stays silky smooth.
-fn scan_pool() -> &'static rayon::ThreadPool {
+pub(crate) fn scan_pool() -> &'static rayon::ThreadPool {
     static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
     POOL.get_or_init(|| {
         let cores = std::thread::available_parallelism()

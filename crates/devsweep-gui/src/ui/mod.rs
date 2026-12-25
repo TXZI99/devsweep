@@ -23,12 +23,12 @@ pub fn render_workbench(app: &mut WorkbenchApp, ctx: &Context) {
             sidebar::render_sidebar(app, ui, ctx);
         });
 
-    // Right Inspector: Artifact Overview & Interactive Transitive Dependency Tree
+    // Right Inspector: Artifact Overview, File Size Breakdown & Dependency Tree
     if app.inspector_open {
         egui::SidePanel::right("right_inspector")
             .resizable(true)
-            .default_width(370.0)
-            .width_range(290.0..=560.0)
+            .default_width(430.0)
+            .width_range(320.0..=680.0)
             .frame(
                 Frame::side_top_panel(&ctx.style())
                     .fill(BG_PANEL)

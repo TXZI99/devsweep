@@ -2,6 +2,7 @@ use crate::ui;
 use devsweep_core::cleaner::{clean_batch_streaming, CleanEvent, DeleteMode};
 use devsweep_core::config::{AppConfig, ScanRootConfig};
 use devsweep_core::deps::{analyze_project_dependencies, DepGraph, NodeId};
+use devsweep_core::fs_tree::{inspect_dir_tree, DirTree, FsNodeId};
 use devsweep_core::rules::{clean_path_display, format_age, format_size, ArtifactKind, Ecosystem};
 use devsweep_core::scanner::{scan_multi, Artifact, ScanEvent, ScanOptions};
 use egui::Context;
@@ -15,6 +16,7 @@ use std::time::Duration;
 
 const MAX_FLAT_DEP_ROWS: usize = 8_000;
 const MAX_DEP_DEPTH: usize = 32;
+const MAX_FLAT_FS_ROWS: usize = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortColumn {
@@ -24,10 +26,28 @@ pub enum SortColumn {
     Name,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InspectorTab {
+    Files,
+    Dependencies,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileViewMode {
+    Tree,
+    LargestFiles,
+}
+
 #[derive(Debug, Clone)]
 pub enum DepLoadState {
     Loading,
     Ready(Arc<DepGraph>),
+}
+
+#[derive(Debug, Clone)]
+pub enum FsLoadState {
+    Loading,
+    Ready(Arc<DirTree>),
 }
 
 /// Preformatted row display strings computed once per artifact (zero per-frame formatting).
@@ -74,6 +94,24 @@ pub struct FlatDepRow {
     pub is_deduped: bool,
 }
 
+/// A single precomputed visible row for the virtualized file/folder breakdown (`show_rows`).
+#[derive(Debug, Clone)]
+pub struct FlatFsRow {
+    pub node_id: FsNodeId,
+    pub depth: usize,
+    pub is_dir: bool,
+    pub has_children: bool,
+    pub is_expanded: bool,
+    pub is_match: bool,
+    pub display_name: String,
+    pub rel_path: String,
+    pub size_bytes: u64,
+    pub file_count: u64,
+    pub size_str: String,
+    pub pct_of_total: f32,
+    pub pct_str: String,
+}
+
 pub struct ScanWorker {
     pub rx: Receiver<ScanEvent>,
     pub cancel: Arc<AtomicBool>,
@@ -94,6 +132,7 @@ pub struct CleanWorker {
 
 pub type DepCacheKey = (PathBuf, Ecosystem);
 pub type DepResultMsg = (DepCacheKey, Arc<DepGraph>);
+pub type FsResultMsg = (PathBuf, Arc<DirTree>);
 
 pub struct StatusBanner {
     pub message: String,
@@ -129,13 +168,25 @@ pub struct WorkbenchApp {
     pub dep_cache: HashMap<DepCacheKey, DepLoadState>,
     pub dep_rx: Option<Receiver<DepResultMsg>>,
     pub dep_tx: mpsc::Sender<DepResultMsg>,
+    pub fs_cache: HashMap<PathBuf, FsLoadState>,
+    pub fs_rx: Option<Receiver<FsResultMsg>>,
+    pub fs_tx: mpsc::Sender<FsResultMsg>,
+    pub active_fs_cancel: Option<Arc<AtomicBool>>,
+
+    // Inspector UI state
+    pub inspector_open: bool,
+    pub inspector_tab: InspectorTab,
+    pub file_view_mode: FileViewMode,
+    pub file_search_query: String,
+    pub expanded_fs_nodes: HashSet<FsNodeId>,
+    pub flat_fs_rows: Vec<FlatFsRow>,
+    pub fs_truncated: bool,
 
     // Virtualized dependency tree state
     pub dep_search_query: String,
     pub expanded_dep_rows: HashSet<u64>,
     pub flat_dep_rows: Vec<FlatDepRow>,
     pub dep_truncated: bool,
-    pub inspector_open: bool,
 
     // Modals & telemetry
     pub show_confirm_modal: bool,
@@ -149,6 +200,7 @@ impl WorkbenchApp {
     pub fn new() -> Self {
         let config = AppConfig::load();
         let (dep_tx, dep_rx) = mpsc::channel();
+        let (fs_tx, fs_rx) = mpsc::channel();
         let enabled_ecosystems: HashSet<Ecosystem> = Ecosystem::ALL.iter().copied().collect();
 
         Self {
@@ -172,11 +224,21 @@ impl WorkbenchApp {
             dep_cache: HashMap::new(),
             dep_rx: Some(dep_rx),
             dep_tx,
+            fs_cache: HashMap::new(),
+            fs_rx: Some(fs_rx),
+            fs_tx,
+            active_fs_cancel: None,
+            inspector_open: true,
+            inspector_tab: InspectorTab::Files,
+            file_view_mode: FileViewMode::Tree,
+            file_search_query: String::new(),
+            expanded_fs_nodes: HashSet::new(),
+            flat_fs_rows: Vec::new(),
+            fs_truncated: false,
             dep_search_query: String::new(),
             expanded_dep_rows: HashSet::new(),
             flat_dep_rows: Vec::new(),
             dep_truncated: false,
-            inspector_open: true,
             show_confirm_modal: false,
             last_scan_elapsed: None,
             last_scan_dirs: 0,
@@ -228,14 +290,22 @@ impl WorkbenchApp {
             return;
         }
 
+        if let Some(ref c) = self.active_fs_cancel {
+            c.store(true, Ordering::Relaxed);
+        }
+        self.active_fs_cancel = None;
+
         self.artifacts.clear();
         self.row_caches.clear();
         self.filtered_indices.clear();
         self.selected_paths.clear();
         self.inspected_path = None;
         self.dep_cache.clear();
+        self.fs_cache.clear();
         self.flat_dep_rows.clear();
         self.expanded_dep_rows.clear();
+        self.flat_fs_rows.clear();
+        self.expanded_fs_nodes.clear();
         self.status_banner = None;
         self.last_scan_elapsed = None;
         self.recompute_cached_stats();
@@ -295,37 +365,240 @@ impl WorkbenchApp {
         self.inspected_path = Some(artifact.path.clone());
         self.inspector_open = true;
 
+        if artifact.kind == ArtifactKind::GlobalCache {
+            self.inspector_tab = InspectorTab::Files;
+        }
+
         if already_same {
             return;
         }
+
+        // Cancel any previous in-flight directory tree scan so rapid row clicking stays instant.
+        if let Some(ref prev_cancel) = self.active_fs_cancel {
+            prev_cancel.store(true, Ordering::Relaxed);
+        }
+        self.active_fs_cancel = None;
 
         self.dep_search_query.clear();
         self.expanded_dep_rows.clear();
         self.flat_dep_rows.clear();
         self.dep_truncated = false;
 
-        if artifact.kind != ArtifactKind::ProjectArtifact {
-            return;
+        self.file_search_query.clear();
+        self.expanded_fs_nodes.clear();
+        self.flat_fs_rows.clear();
+        self.fs_truncated = false;
+
+        // 1. Trigger lazy async File & Subfolder Size Tree inspection (for ALL artifacts & caches).
+        let fs_key = artifact.path.clone();
+        match self.fs_cache.get(&fs_key) {
+            Some(FsLoadState::Ready(_)) => {
+                self.rebuild_fs_flat_rows();
+            }
+            Some(FsLoadState::Loading) => {}
+            None => {
+                self.fs_cache.insert(fs_key.clone(), FsLoadState::Loading);
+                let tx = self.fs_tx.clone();
+                let ctx_clone = ctx.clone();
+                let cancel = Arc::new(AtomicBool::new(false));
+                let cancel_clone = Arc::clone(&cancel);
+                self.active_fs_cancel = Some(cancel);
+
+                thread::spawn(move || {
+                    let tree = inspect_dir_tree(&fs_key, &cancel_clone);
+                    let _ = tx.send((fs_key, Arc::new(tree)));
+                    ctx_clone.request_repaint();
+                });
+            }
         }
 
-        let key = (artifact.project_root.clone(), artifact.ecosystem);
-        if let Some(DepLoadState::Ready(_)) = self.dep_cache.get(&key) {
-            self.rebuild_dep_flat_rows();
+        // 2. Trigger lazy async Lockfile Dependency Graph (for project artifacts).
+        if artifact.kind == ArtifactKind::ProjectArtifact {
+            let dep_key = (artifact.project_root.clone(), artifact.ecosystem);
+            match self.dep_cache.get(&dep_key) {
+                Some(DepLoadState::Ready(_)) => {
+                    self.rebuild_dep_flat_rows();
+                }
+                Some(DepLoadState::Loading) => {}
+                None => {
+                    self.dep_cache
+                        .insert(dep_key.clone(), DepLoadState::Loading);
+                    let tx = self.dep_tx.clone();
+                    let ctx_clone = ctx.clone();
+
+                    thread::spawn(move || {
+                        let graph = analyze_project_dependencies(&dep_key.0, dep_key.1);
+                        let _ = tx.send((dep_key, Arc::new(graph)));
+                        ctx_clone.request_repaint();
+                    });
+                }
+            }
+        }
+    }
+
+    pub fn toggle_fs_node_expand(&mut self, node_id: FsNodeId) {
+        if !self.expanded_fs_nodes.remove(&node_id) {
+            self.expanded_fs_nodes.insert(node_id);
+        }
+        self.rebuild_fs_flat_rows();
+    }
+
+    pub fn collapse_all_fs(&mut self) {
+        self.expanded_fs_nodes.clear();
+        self.rebuild_fs_flat_rows();
+    }
+
+    /// Rebuilds the cached flat list of visible file/folder rows for O(visible_rows) rendering.
+    pub fn rebuild_fs_flat_rows(&mut self) {
+        self.flat_fs_rows.clear();
+        self.fs_truncated = false;
+
+        let Some(path) = self.inspected_path.clone() else {
+            return;
+        };
+        let Some(FsLoadState::Ready(tree)) = self.fs_cache.get(&path) else {
+            return;
+        };
+        let tree = Arc::clone(tree);
+        let total_bytes = tree.total_bytes.max(1);
+        let q = self.file_search_query.trim().to_ascii_lowercase();
+        let filtering = !q.is_empty();
+
+        match self.file_view_mode {
+            FileViewMode::LargestFiles => {
+                for &id in &tree.largest_files {
+                    let Some(entry) = tree.node(id) else {
+                        continue;
+                    };
+                    if filtering
+                        && !entry.name.to_ascii_lowercase().contains(&q)
+                        && !entry.rel_path.to_ascii_lowercase().contains(&q)
+                    {
+                        continue;
+                    }
+                    let pct = (entry.size_bytes as f32 / total_bytes as f32).clamp(0.0, 1.0);
+                    self.flat_fs_rows.push(FlatFsRow {
+                        node_id: id,
+                        depth: 0,
+                        is_dir: false,
+                        has_children: false,
+                        is_expanded: false,
+                        is_match: filtering,
+                        display_name: entry.rel_path.clone(),
+                        rel_path: entry.rel_path.clone(),
+                        size_bytes: entry.size_bytes,
+                        file_count: 1,
+                        size_str: format_size(entry.size_bytes),
+                        pct_of_total: pct,
+                        pct_str: format_pct(pct),
+                    });
+                }
+            }
+            FileViewMode::Tree => {
+                let (exact_matches, visible_nodes) = if filtering {
+                    tree.matching_nodes(&q)
+                } else {
+                    (HashSet::new(), HashSet::new())
+                };
+                if filtering && exact_matches.is_empty() {
+                    return;
+                }
+
+                for &root_id in &tree.roots {
+                    if filtering && !visible_nodes.contains(&root_id) {
+                        continue;
+                    }
+                    self.flatten_fs_node(
+                        &tree,
+                        root_id,
+                        0,
+                        total_bytes,
+                        filtering,
+                        &exact_matches,
+                        &visible_nodes,
+                    );
+                    if self.fs_truncated {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn flatten_fs_node(
+        &mut self,
+        tree: &DirTree,
+        node_id: FsNodeId,
+        depth: usize,
+        total_bytes: u64,
+        filtering: bool,
+        exact_matches: &HashSet<FsNodeId>,
+        visible_nodes: &HashSet<FsNodeId>,
+    ) {
+        if self.flat_fs_rows.len() >= MAX_FLAT_FS_ROWS {
+            self.fs_truncated = true;
             return;
         }
-        if self.dep_cache.contains_key(&key) {
+        let Some(entry) = tree.node(node_id) else {
             return;
-        }
+        };
 
-        self.dep_cache.insert(key.clone(), DepLoadState::Loading);
-        let tx = self.dep_tx.clone();
-        let ctx_clone = ctx.clone();
+        let visible_children: Vec<FsNodeId> = entry
+            .children
+            .iter()
+            .copied()
+            .filter(|cid| !filtering || visible_nodes.contains(cid))
+            .collect();
+        let has_children = entry.is_dir && !visible_children.is_empty();
+        let is_expanded = has_children
+            && (if filtering {
+                visible_children
+                    .iter()
+                    .any(|cid| visible_nodes.contains(cid))
+            } else {
+                self.expanded_fs_nodes.contains(&node_id)
+            });
 
-        thread::spawn(move || {
-            let graph = analyze_project_dependencies(&key.0, key.1);
-            let _ = tx.send((key, Arc::new(graph)));
-            ctx_clone.request_repaint();
+        let pct = (entry.size_bytes as f32 / total_bytes as f32).clamp(0.0, 1.0);
+        let display_name = if entry.is_dir {
+            format!("{}/", entry.name)
+        } else {
+            entry.name.clone()
+        };
+
+        self.flat_fs_rows.push(FlatFsRow {
+            node_id,
+            depth,
+            is_dir: entry.is_dir,
+            has_children,
+            is_expanded,
+            is_match: exact_matches.contains(&node_id),
+            display_name,
+            rel_path: entry.rel_path.clone(),
+            size_bytes: entry.size_bytes,
+            file_count: entry.file_count,
+            size_str: format_size(entry.size_bytes),
+            pct_of_total: pct,
+            pct_str: format_pct(pct),
         });
+
+        if is_expanded {
+            for child_id in visible_children {
+                self.flatten_fs_node(
+                    tree,
+                    child_id,
+                    depth + 1,
+                    total_bytes,
+                    filtering,
+                    exact_matches,
+                    visible_nodes,
+                );
+                if self.fs_truncated {
+                    break;
+                }
+            }
+        }
     }
 
     pub fn toggle_dep_row_expand(&mut self, row_key: u64) {
@@ -369,8 +642,6 @@ impl WorkbenchApp {
             return;
         }
 
-        // Track already-expanded NodeIds across the entire flat view (like `cargo tree` `(*)` dedup)
-        // so diamond DAGs NEVER suffer exponential path explosion!
         let mut expanded_dag_nodes: HashSet<NodeId> = HashSet::new();
         let mut path_stack: HashSet<NodeId> = HashSet::new();
 
@@ -379,13 +650,13 @@ impl WorkbenchApp {
                 continue;
             }
             let root_key = fnv_step(0xcbf2_9ce4_8422_2325, root_id.0 as u64);
-            // Auto-open workspace member roots on initial load if not explicitly collapsed.
             let is_ws_root = graph.node(root_id).is_some_and(|n| n.is_workspace_member);
-            if is_ws_root && !filtering && self.expanded_dep_rows.is_empty() {
-                // Only auto-expand the FIRST workspace member initially so the tree starts clean & compact.
-                if Some(&root_id) == graph.roots.first() {
-                    self.expanded_dep_rows.insert(root_key);
-                }
+            if is_ws_root
+                && !filtering
+                && self.expanded_dep_rows.is_empty()
+                && Some(&root_id) == graph.roots.first()
+            {
+                self.expanded_dep_rows.insert(root_key);
             }
 
             self.flatten_dep_node(
@@ -457,7 +728,6 @@ impl WorkbenchApp {
 
         let wants_expand = has_children
             && (if filtering {
-                // In search mode, auto-expand ancestors leading to matches (but not already-expanded diamonds).
                 visible_children
                     .iter()
                     .any(|cid| visible_nodes.contains(cid))
@@ -465,7 +735,6 @@ impl WorkbenchApp {
                 self.expanded_dep_rows.contains(&row_key)
             });
 
-        // Deduplicate already-expanded subgraphs in diamond DAGs (`cargo tree` `(*)` rule).
         let is_deduped = wants_expand && !expanded_dag_nodes.insert(node_id);
         let is_expanded = wants_expand && !is_deduped;
 
@@ -634,6 +903,23 @@ impl WorkbenchApp {
             self.rebuild_dep_flat_rows();
         }
 
+        // Poll async file/subfolder size tree results
+        let mut fs_updated = false;
+        if let Some(ref rx) = self.fs_rx {
+            while let Ok((path, tree)) = rx.try_recv() {
+                if tree.cancelled {
+                    // Remove partial cancelled entry so clicking it again runs a full scan.
+                    self.fs_cache.remove(&path);
+                } else {
+                    self.fs_cache.insert(path, FsLoadState::Ready(tree));
+                    fs_updated = true;
+                }
+            }
+        }
+        if fs_updated {
+            self.rebuild_fs_flat_rows();
+        }
+
         // Poll batch clean worker
         let mut clean_done = None;
         if let Some(ref mut worker) = self.clean_worker {
@@ -676,10 +962,14 @@ impl WorkbenchApp {
                         i += 1;
                     }
                 }
+                for p in &removed_set {
+                    self.fs_cache.remove(p);
+                }
                 if let Some(ref insp) = self.inspected_path {
                     if removed_set.contains(insp) {
                         self.inspected_path = None;
                         self.flat_dep_rows.clear();
+                        self.flat_fs_rows.clear();
                     }
                 }
             }
@@ -869,6 +1159,19 @@ impl eframe::App for WorkbenchApp {
 
 fn fnv_step(hash: u64, val: u64) -> u64 {
     (hash ^ val).wrapping_mul(0x0000_0100_0000_01b3)
+}
+
+fn format_pct(frac: f32) -> String {
+    let pct = frac * 100.0;
+    if pct >= 10.0 {
+        format!("{pct:.0}%")
+    } else if pct >= 0.1 {
+        format!("{pct:.1}%")
+    } else if pct > 0.0 {
+        "<0.1%".to_string()
+    } else {
+        "0%".to_string()
+    }
 }
 
 fn format_node_label(
