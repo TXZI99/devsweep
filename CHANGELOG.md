@@ -2,6 +2,11 @@
 
 All notable changes to `devsweep` are documented in this file.
 
+## [0.2.2] - 2026-12-25
+
+### Added
+- **File & Subfolder Size Breakdown (`Files` tab in Inspector)**: Parallel `devsweep-core::fs_tree` engine with two virtualized views inside the desktop inspector — **Tree** (size-sorted expandable folders & files with proportional heat bars and `%` shares) and **Largest Files** (instant Top 200 heaviest files leaderboard), live search, double-click to open containing folder, and auto-activation when inspecting Global Developer Caches.
+
 ## [0.2.1] - 2026-12-25
 
 ### Added

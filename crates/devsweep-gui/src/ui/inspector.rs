@@ -467,17 +467,24 @@ fn render_files_tab(app: &mut WorkbenchApp, ui: &mut Ui, artifact_root: &Path) {
                 };
 
                 let remaining_left = (rect.left() + left_max - child_ui.cursor().left()).max(40.0);
-                let name_resp = child_ui.add_sized(
-                    [remaining_left, FS_ROW_HEIGHT - 2.0],
-                    egui::Label::new(
-                        RichText::new(&row.display_name)
-                            .monospace()
-                            .size(11.5)
-                            .color(name_color),
+                let name_resp = child_ui
+                    .allocate_ui_with_layout(
+                        egui::vec2(remaining_left, FS_ROW_HEIGHT - 2.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&row.display_name)
+                                        .monospace()
+                                        .size(11.5)
+                                        .color(name_color),
+                                )
+                                .truncate()
+                                .sense(egui::Sense::click()),
+                            )
+                        },
                     )
-                    .truncate()
-                    .sense(egui::Sense::click()),
-                );
+                    .inner;
 
                 if name_resp.double_clicked() {
                     reveal_rel = Some((row.rel_path.clone(), row.is_dir));

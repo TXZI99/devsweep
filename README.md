@@ -26,6 +26,7 @@
 ## Highlights
 
 - **Native Desktop Workbench (`devsweep-gui`)**: Pure Rust (`egui` / `eframe`), zero Electron or WebView2 bloat, instant cold start, native OS folder picker with saved multi-root scan profiles, live streaming scan results, instant Cancel, and a 60 FPS virtualized table.
+- **File & Subfolder Size Breakdown (`Files` Tab)**: Click any project artifact or global cache to inspect exact subfolder and file sizes in a virtualized **Tree** view (sorted largest-first with proportional heat bars and `%` shares) or jump straight to the **Largest Files** (Top 200) leaderboard. Double-click any file to reveal its folder.
 - **Full Transitive Lockfile Dependency Tree**: Click any project in the Desktop Workbench to inspect its real parsed dependency tree (`Cargo.lock` v3/v4, `package-lock.json` v2/v3, `uv.lock`, `poetry.lock`, plus manifest fallbacks for `.NET`, `Go`, and `Flutter`) with live reverse-lookup search (*"why is this package installed?"*).
 - **Global Developer Cache Scanner**: Discover and reclaim 15–50+ GB hidden in `~/.cargo`, `npm`, `pnpm`, `yarn`, `pip`, `uv`, `Gradle`, `Maven`, `NuGet`, and `Go` module caches.
 - **Safe by Design**:
